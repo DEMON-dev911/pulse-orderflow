@@ -1,0 +1,6 @@
+{
+  "name": "Pulse Trade",
+  "description": "Institutional-grade NIFTY Futures Order Flow, Footprint, DOM, and Volume Profile trading terminal.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,45 @@
+syntax = "proto3";
+
+package fyers.tbt;
+
+import "google/protobuf/wrappers.proto";
+
+message MarketLevel {
+  google.protobuf.Int64Value price = 1;
+  google.protobuf.UInt32Value qty = 2;
+  google.protobuf.UInt32Value nord = 3;
+  google.protobuf.UInt32Value num = 4;
+}
+
+message Depth {
+  google.protobuf.UInt64Value tbq = 1;
+  google.protobuf.UInt64Value tsq = 2;
+  repeated MarketLevel asks = 3;
+  repeated MarketLevel bids = 4;
+}
+
+message Quote {
+  google.protobuf.Int64Value ltp = 1;
+  google.protobuf.UInt32Value ltt = 2;
+  google.protobuf.UInt32Value ltq = 3;
+  google.protobuf.UInt64Value vtt = 4;
+  google.protobuf.UInt64Value vtt_diff = 5;
+  google.protobuf.UInt64Value oi = 6;
+  google.protobuf.Int64Value ltpc = 7;
+}
+
+message MarketFeed {
+  Quote quote = 1;
+  Depth depth = 5;
+  google.protobuf.UInt64Value feed_time = 6;
+  bool snapshot = 10;
+  string ticker = 11;
+}
+
+message SocketMessage {
+  int32 type = 1;
+  map<string, MarketFeed> feeds = 2;
+  bool snapshot = 3;
+  string msg = 4;
+  bool error = 5;
+}
