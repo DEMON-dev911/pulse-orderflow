@@ -17,7 +17,7 @@ const BOTTOM_PAD = 12;
 export const VolumeProfileCanvas: React.FC<VolumeProfileCanvasProps> = ({
   marketRef,
   priceStep,
-  emptyMessage = 'Waiting for Rust Backend on :8080...',
+  emptyMessage = 'Connecting to Angel One SmartAPI…',
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -90,11 +90,11 @@ export const VolumeProfileCanvas: React.FC<VolumeProfileCanvasProps> = ({
         );
         if (summaryRef.current && cachedProfile.poc > 0) {
           summaryRef.current.innerHTML =
-            `<span class="text-[#64748B]">VAH</span> <span class="text-[#00E5FF]">${cachedProfile.vah.toFixed(0)}</span>` +
-            `<span class="text-[#334155] mx-1">·</span>` +
-            `<span class="text-[#64748B]">POC</span> <span class="text-[#F59E0B] font-semibold">${formatPrice(cachedProfile.poc)}</span>` +
-            `<span class="text-[#334155] mx-1">·</span>` +
-            `<span class="text-[#64748B]">VAL</span> <span class="text-[#00E5FF]">${cachedProfile.val.toFixed(0)}</span>`;
+            `<span class="text-[#787B86]">VAH</span> <span class="text-[#2962FF]">${cachedProfile.vah.toFixed(0)}</span>` +
+            `<span class="text-[#3A3A3A] mx-1">·</span>` +
+            `<span class="text-[#787B86]">POC</span> <span class="text-[#F59E0B] font-semibold">${formatPrice(cachedProfile.poc)}</span>` +
+            `<span class="text-[#3A3A3A] mx-1">·</span>` +
+            `<span class="text-[#787B86]">VAL</span> <span class="text-[#2962FF]">${cachedProfile.val.toFixed(0)}</span>`;
         }
       }
 
@@ -121,17 +121,17 @@ export const VolumeProfileCanvas: React.FC<VolumeProfileCanvasProps> = ({
 
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
-      ctx.fillStyle = '#070A10';
+      ctx.fillStyle = '#000000';
       ctx.fillRect(0, 0, width, height);
 
       // Value Area subtle shaded region between VAL and VAH
       const vahY = priceToY(cachedProfile.vah + stepRef.current);
       const valY = priceToY(cachedProfile.val);
-      ctx.fillStyle = 'rgba(0, 229, 255, 0.04)';
+      ctx.fillStyle = 'rgba(41, 98, 255, 0.04)';
       ctx.fillRect(LEFT_PAD, vahY, plotW, Math.max(4, valY - vahY));
 
       // Vertical depth gridlines
-      ctx.strokeStyle = 'rgba(22, 31, 48, 0.65)';
+      ctx.strokeStyle = 'rgba(38, 38, 38, 0.65)';
       ctx.lineWidth = 1;
       for (let g = 1; g <= 3; g++) {
         const gx = Math.round(LEFT_PAD + (plotW * g) / 4) + 0.5;
@@ -143,7 +143,7 @@ export const VolumeProfileCanvas: React.FC<VolumeProfileCanvasProps> = ({
 
       // Clean Institutional Volume Profile Bars (No rainbow colors):
       // Outside VA: muted slate rgba(100, 116, 139, 0.35)
-      // Inside VA:  translucent cyan rgba(0, 229, 255, 0.28)
+      // Inside VA:  translucent cyan rgba(41, 98, 255, 0.28)
       // Session POC: bright Amber #F59E0B
       const rowH = Math.max(2, (stepRef.current / priceSpan) * plotH - 1.5);
       const maxBarW = plotW * 0.94;
@@ -155,7 +155,7 @@ export const VolumeProfileCanvas: React.FC<VolumeProfileCanvasProps> = ({
         if (b.isPoc) {
           ctx.fillStyle = '#F59E0B';
         } else if (b.inValueArea) {
-          ctx.fillStyle = 'rgba(0, 229, 255, 0.28)';
+          ctx.fillStyle = 'rgba(41, 98, 255, 0.28)';
         } else {
           ctx.fillStyle = 'rgba(100, 116, 139, 0.35)';
         }
@@ -169,7 +169,7 @@ export const VolumeProfileCanvas: React.FC<VolumeProfileCanvasProps> = ({
       ctx.setLineDash([3, 3]);
       ctx.lineWidth = 1;
 
-      ctx.strokeStyle = 'rgba(0, 229, 255, 0.65)';
+      ctx.strokeStyle = 'rgba(41, 98, 255, 0.65)';
       ctx.beginPath();
       ctx.moveTo(LEFT_PAD, Math.round(vahY) + 0.5);
       ctx.lineTo(LEFT_PAD + plotW, Math.round(vahY) + 0.5);
@@ -186,7 +186,7 @@ export const VolumeProfileCanvas: React.FC<VolumeProfileCanvasProps> = ({
       ctx.restore();
 
       // Right Price Axis Divider
-      ctx.strokeStyle = '#161F30';
+      ctx.strokeStyle = '#1F1F1F';
       ctx.lineWidth = 1;
       ctx.beginPath();
       ctx.moveTo(LEFT_PAD + plotW + 0.5, 0);
@@ -214,7 +214,7 @@ export const VolumeProfileCanvas: React.FC<VolumeProfileCanvasProps> = ({
 
       // Subtle background scale ticks where badges don't occupy
       ctx.font = '500 9.5px "JetBrains Mono", monospace';
-      ctx.fillStyle = '#64748B';
+      ctx.fillStyle = '#787B86';
       ctx.textAlign = 'left';
       ctx.textBaseline = 'middle';
       const ticks = [maxPrice - stepRef.current, minPrice + stepRef.current];
@@ -234,9 +234,9 @@ export const VolumeProfileCanvas: React.FC<VolumeProfileCanvasProps> = ({
       const badgeX = LEFT_PAD + plotW + 4;
       const badgeW = RIGHT_AXIS_W - 8;
 
-      drawProfileBadge(ctx, badgeX, clampedVahY, badgeW, badgeH, `VAH ${cachedProfile.vah.toFixed(0)}`, 'rgba(0, 229, 255, 0.14)', 'rgba(0, 229, 255, 0.45)', '#00E5FF');
-      drawProfileBadge(ctx, badgeX, clampedPocY, badgeW, badgeH, `POC ${cachedProfile.poc.toFixed(0)}`, '#F59E0B', '#F59E0B', '#05070B', true);
-      drawProfileBadge(ctx, badgeX, clampedValY, badgeW, badgeH, `VAL ${cachedProfile.val.toFixed(0)}`, 'rgba(0, 229, 255, 0.14)', 'rgba(0, 229, 255, 0.45)', '#00E5FF');
+      drawProfileBadge(ctx, badgeX, clampedVahY, badgeW, badgeH, `VAH ${cachedProfile.vah.toFixed(0)}`, 'rgba(41, 98, 255, 0.14)', 'rgba(41, 98, 255, 0.45)', '#2962FF');
+      drawProfileBadge(ctx, badgeX, clampedPocY, badgeW, badgeH, `POC ${cachedProfile.poc.toFixed(0)}`, '#F59E0B', '#F59E0B', '#000000', true);
+      drawProfileBadge(ctx, badgeX, clampedValY, badgeW, badgeH, `VAL ${cachedProfile.val.toFixed(0)}`, 'rgba(41, 98, 255, 0.14)', 'rgba(41, 98, 255, 0.45)', '#2962FF');
     };
 
     rafId = requestAnimationFrame(renderFrame);
@@ -249,9 +249,9 @@ export const VolumeProfileCanvas: React.FC<VolumeProfileCanvasProps> = ({
   return (
     <section
       aria-label="Session Volume Profile"
-      className="flex flex-col w-[44%] min-w-[300px] min-h-0 bg-[#0A0E16] border border-[#161F30] rounded-lg overflow-hidden"
+      className="flex flex-col w-[44%] min-w-[300px] min-h-0 bg-[#0A0A0A] border border-[#1F1F1F] rounded-lg overflow-hidden"
     >
-      <div className="flex items-center justify-between px-3 h-8 border-b border-[#161F30] bg-[#080C14] shrink-0">
+      <div className="flex items-center justify-between px-3 h-8 border-b border-[#1F1F1F] bg-[#0A0A0A] shrink-0">
         <h2 className="text-xs font-semibold text-[#F8FAFC] tracking-tight whitespace-nowrap">
           Session Volume Profile
         </h2>

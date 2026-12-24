@@ -116,6 +116,10 @@ async fn send_status(
         "latencyMs": status.latency_ms,
         "tps": status.tps,
         "resolvedSymbol": status.resolved_symbol,
+        "lotSize": status.lot_size,
+        "sessionDate": status.session_date,
+        "isEstimatedDelta": status.is_estimated_delta,
+        "marketOpen": status.market_open,
         "lastError": status.last_error
     });
     let _ = sender.send(Message::Text(value.to_string().into())).await;

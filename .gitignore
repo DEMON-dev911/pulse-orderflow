@@ -4,8 +4,13 @@ dist/
 coverage/
 .DS_Store
 *.log
+.env
 .env*
+backend/.env
 !.env.example
-backend/*.db
-backend/*.db-shm
-backend/*.db-wal
+!backend/.env.example
+*.db
+*.db-shm
+*.db-wal
+backend/pulse.db*
+backend/data/scrip_master_*.json

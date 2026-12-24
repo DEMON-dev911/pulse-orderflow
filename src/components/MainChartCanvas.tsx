@@ -1,15 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
-import {
-  Crosshair,
-  GitCommitHorizontal,
-  Minus,
-  RotateCcw,
-  Ruler,
-  SlidersHorizontal,
-  Trash2,
-} from 'lucide-react';
+import { ChevronsRight, RotateCcw } from 'lucide-react';
 import type {
   ChartDrawing,
+  ChartSettings,
   ChartTab,
   ChartViewportState,
   DrawingTool,
@@ -28,9 +21,13 @@ interface MainChartCanvasProps {
   marketRef: React.MutableRefObject<MarketSnapshotEvent | null>;
   viewportRef: React.MutableRefObject<ChartViewportState>;
   activeTab: ChartTab;
-  onTabChange: (tab: ChartTab) => void;
+  activeTool: DrawingTool;
+  onToolChange: (tool: DrawingTool) => void;
+  /** Increment to clear all drawings */
+  clearDrawingsSignal: number;
+  settings: ChartSettings;
+  legend: string;
   priceStep: PriceStep;
-  imbalanceRatio: number;
   emptyMessage?: string;
 }
 
@@ -38,17 +35,20 @@ const RIGHT_AXIS_W = 74;
 const BOTTOM_AXIS_H = 22;
 const FOOTER_ROW_H = 18;
 const FOOTER_TOTAL_H = FOOTER_ROW_H * 2; // Row 1: Bar Δ, Row 2: Vol
-const TOP_PAD = 12;
+const TOP_PAD = 30; // room for the legend overlay
 const LEFT_PAD = 10;
 
 export const MainChartCanvas: React.FC<MainChartCanvasProps> = ({
   marketRef,
   viewportRef,
   activeTab,
-  onTabChange,
+  activeTool,
+  onToolChange,
+  clearDrawingsSignal,
+  settings,
+  legend,
   priceStep,
-  imbalanceRatio,
-  emptyMessage = 'Waiting for Rust Backend on :8080...',
+  emptyMessage = 'Connecting to Angel One SmartAPI…',
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -56,8 +56,10 @@ export const MainChartCanvas: React.FC<MainChartCanvasProps> = ({
   const emptyMessageRef = useRef(emptyMessage);
   emptyMessageRef.current = emptyMessage;
 
-  const [activeTool, setActiveTool] = useState<DrawingTool>('crosshair');
   const [drawingCount, setDrawingCount] = useState(0);
+  const setActiveTool = onToolChange;
+  const settingsRef = useRef(settings);
+  settingsRef.current = settings;
 
   const activeTabRef = useRef<ChartTab>(activeTab);
   const activeToolRef = useRef<DrawingTool>(activeTool);
@@ -67,8 +69,8 @@ export const MainChartCanvas: React.FC<MainChartCanvasProps> = ({
 
   useEffect(() => {
     activeTabRef.current = activeTab;
-    if (activeTab === 'footprint') {
-      viewportRef.current.visibleBars = Math.min(viewportRef.current.visibleBars, 9);
+    if (activeTab === 'clusters' || activeTab === 'footprint') {
+      viewportRef.current.visibleBars = Math.min(viewportRef.current.visibleBars, 7);
     } else if (viewportRef.current.visibleBars < 22) {
       viewportRef.current.visibleBars = 28;
     }
@@ -82,20 +84,31 @@ export const MainChartCanvas: React.FC<MainChartCanvasProps> = ({
     priceStepRef.current = priceStep;
   }, [priceStep]);
 
-  const handleClearDrawings = () => {
+  useEffect(() => {
     drawingsRef.current = [];
     draftDrawingRef.current = null;
     setDrawingCount(0);
-  };
+  }, [clearDrawingsSignal]);
 
   const handleResetView = () => {
+    interactionRef.current.manualRange = null;
     viewportRef.current.rightOffsetBars = 0;
     viewportRef.current.priceZoom = 1;
     viewportRef.current.pricePanOffset = 0;
-    viewportRef.current.visibleBars = activeTabRef.current === 'footprint' ? 8 : 28;
+    viewportRef.current.visibleBars = isWideMode(activeTabRef.current) ? 7 : 28;
   };
 
+  const realtimeBtnRef = useRef<HTMLButtonElement | null>(null);
+  const autoBtnRef = useRef<HTMLButtonElement | null>(null);
+
   const interactionRef = useRef<{
+    /** pan = drag chart, price/time = drag an axis to scale, draw = drawing a shape */
+    dragMode: 'pan' | 'price' | 'time' | 'draw';
+    startMin: number;
+    startMax: number;
+    startVisible: number;
+    /** Fixed price range once the user pans/scales vertically (TradingView auto-scale off) */
+    manualRange: { min: number; max: number } | null;
     isDragging: boolean;
     startX: number;
     startY: number;
@@ -108,6 +121,11 @@ export const MainChartCanvas: React.FC<MainChartCanvasProps> = ({
     lastPlotWidth: number;
     lastPlotHeight: number;
   }>({
+    dragMode: 'pan',
+    startMin: 0,
+    startMax: 0,
+    startVisible: 8,
+    manualRange: null,
     isDragging: false,
     startX: 0,
     startY: 0,
@@ -163,13 +181,48 @@ export const MainChartCanvas: React.FC<MainChartCanvasProps> = ({
       return st.lastMinPrice + frac * (st.lastMaxPrice - st.lastMinPrice);
     };
 
+    const barLimits = () =>
+      isWideMode(activeTabRef.current) ? ([2, 40] as const) : ([8, 300] as const);
+    const clampBars = (n: number) => {
+      const [minB, maxB] = barLimits();
+      return Math.max(minB, Math.min(maxB, n));
+    };
+    // Allow panning past the last bar into blank space (up to ~85% of the view), like TradingView
+    const clampOffset = (n: number) => {
+      const st = interactionRef.current;
+      const total = marketRef.current?.bars.length ?? 0;
+      return Math.max(-st.lastVisibleCount * 0.85, Math.min(Math.max(0, total - 2), n));
+    };
+    const scalePrice = (
+      factor: number,
+      lo = interactionRef.current.lastMinPrice,
+      hi = interactionRef.current.lastMaxPrice,
+    ) => {
+      const mid = (lo + hi) / 2;
+      const half = Math.max(0.5, ((hi - lo) / 2) * factor);
+      interactionRef.current.manualRange = { min: mid - half, max: mid + half };
+    };
+    const onPriceAxis = (x: number) => x > LEFT_PAD + interactionRef.current.lastPlotWidth;
+    const onTimeAxis = (y: number) => y > TOP_PAD + interactionRef.current.lastPlotHeight;
+
     const onWheel = (e: WheelEvent) => {
       e.preventDefault();
       const vp = viewportRef.current;
-      const delta = e.deltaY > 0 ? 1.12 : 0.89;
-      const minB = activeTabRef.current === 'footprint' ? 5 : 10;
-      const maxB = activeTabRef.current === 'footprint' ? 20 : 48;
-      vp.visibleBars = Math.max(minB, Math.min(maxB, vp.visibleBars * delta));
+      const st = interactionRef.current;
+      const rect = canvas.getBoundingClientRect();
+      if (Math.abs(e.deltaX) > Math.abs(e.deltaY)) {
+        // horizontal trackpad swipe pans through time
+        vp.rightOffsetBars = clampOffset(
+          vp.rightOffsetBars - (e.deltaX * st.lastVisibleCount) / Math.max(1, st.lastPlotWidth),
+        );
+        return;
+      }
+      const factor = e.deltaY > 0 ? 1.1 : 0.91;
+      if (onPriceAxis(e.clientX - rect.left)) {
+        scalePrice(factor);
+        return;
+      }
+      vp.visibleBars = clampBars(vp.visibleBars * factor);
     };
 
     const onMouseDown = (e: MouseEvent) => {
@@ -177,15 +230,20 @@ export const MainChartCanvas: React.FC<MainChartCanvasProps> = ({
       const x = e.clientX - rect.left;
       const y = e.clientY - rect.top;
       const tool = activeToolRef.current;
+      const st = interactionRef.current;
+      st.startX = x;
+      st.startY = y;
+      st.startRightOffset = viewportRef.current.rightOffsetBars;
+      st.startMin = st.lastMinPrice;
+      st.startMax = st.lastMaxPrice;
+      st.startVisible = viewportRef.current.visibleBars;
 
-      if (tool === 'crosshair') {
-        interactionRef.current.isDragging = true;
-        interactionRef.current.startX = x;
-        interactionRef.current.startY = y;
-        interactionRef.current.startRightOffset = viewportRef.current.rightOffsetBars;
-        interactionRef.current.startPricePan = viewportRef.current.pricePanOffset;
+      if (tool === 'crosshair' || onPriceAxis(x) || onTimeAxis(y)) {
+        st.isDragging = true;
+        st.dragMode = onPriceAxis(x) ? 'price' : onTimeAxis(y) ? 'time' : 'pan';
         return;
       }
+      st.dragMode = 'draw';
 
       const barIdx = xToBarIndex(x);
       const price = yToPrice(y);
@@ -235,21 +293,25 @@ export const MainChartCanvas: React.FC<MainChartCanvasProps> = ({
         vp.hoverPrice = null;
       }
 
-      if (!st.isDragging) return;
+      if (!st.isDragging) {
+        canvas.style.cursor = onPriceAxis(x) ? 'ns-resize' : onTimeAxis(y) ? 'ew-resize' : '';
+        return;
+      }
 
-      if (activeToolRef.current === 'crosshair') {
-        const dx = x - st.startX;
-        const dy = y - st.startY;
+      const dx = x - st.startX;
+      const dy = y - st.startY;
+      if (st.dragMode === 'price') {
+        scalePrice(Math.exp(dy * 0.006), st.startMin, st.startMax);
+      } else if (st.dragMode === 'time') {
+        vp.visibleBars = clampBars(st.startVisible * Math.exp(-dx * 0.006));
+      } else if (st.dragMode === 'pan') {
         const barsPerPx = st.lastVisibleCount / Math.max(1, st.lastPlotWidth);
-        const maxOffset = Math.max(0, (market?.bars.length ?? 36) - 4);
-        vp.rightOffsetBars = Math.max(
-          0,
-          Math.min(maxOffset, st.startRightOffset + dx * barsPerPx),
-        );
-
-        const priceRange = st.lastMaxPrice - st.lastMinPrice;
-        const pricePerPx = priceRange / Math.max(1, st.lastPlotHeight);
-        vp.pricePanOffset = st.startPricePan + dy * pricePerPx;
+        vp.rightOffsetBars = clampOffset(st.startRightOffset + dx * barsPerPx);
+        // vertical drag switches auto-scale off and moves the price range
+        if (st.manualRange || Math.abs(dy) > 4) {
+          const pricePerPx = (st.startMax - st.startMin) / Math.max(1, st.lastPlotHeight);
+          st.manualRange = { min: st.startMin + dy * pricePerPx, max: st.startMax + dy * pricePerPx };
+        }
       } else if (draftDrawingRef.current) {
         draftDrawingRef.current.barIndex2 = xToBarIndex(x);
         draftDrawingRef.current.price2 = yToPrice(y);
@@ -277,9 +339,51 @@ export const MainChartCanvas: React.FC<MainChartCanvasProps> = ({
       viewportRef.current.hoverPrice = null;
     };
 
-    const onDblClick = () => {
-      handleResetView();
+    const onDblClick = (e: MouseEvent) => {
+      const rect = canvas.getBoundingClientRect();
+      // double-click price axis = auto-scale only; elsewhere = full reset
+      if (onPriceAxis(e.clientX - rect.left)) interactionRef.current.manualRange = null;
+      else handleResetView();
     };
+
+    // TradingView / Angel One style keyboard controls
+    const onKeyDown = (e: KeyboardEvent) => {
+      const t = e.target;
+      if (t instanceof HTMLInputElement || t instanceof HTMLSelectElement || t instanceof HTMLTextAreaElement) return;
+      if (document.querySelector('[aria-modal="true"]')) return;
+      const vp = viewportRef.current;
+      const st = interactionRef.current;
+      const mod = e.metaKey || e.ctrlKey;
+      const step = e.shiftKey ? Math.max(1, st.lastVisibleCount / 4) : 1;
+      let handled = true;
+      if (mod && e.code === 'KeyZ') {
+        drawingsRef.current.pop();
+        setDrawingCount(drawingsRef.current.length);
+      } else if (e.key === 'Delete' || e.key === 'Backspace') {
+        drawingsRef.current.pop();
+        setDrawingCount(drawingsRef.current.length);
+      } else if (e.altKey && e.code === 'KeyR') {
+        handleResetView();
+      } else if (e.altKey && e.code === 'KeyA') {
+        st.manualRange = null;
+      } else if (e.key === 'ArrowLeft') {
+        vp.rightOffsetBars = clampOffset(vp.rightOffsetBars + step);
+      } else if (e.key === 'ArrowRight') {
+        vp.rightOffsetBars = clampOffset(vp.rightOffsetBars - step);
+      } else if (e.key === 'ArrowUp' || e.key === '+' || e.key === '=') {
+        vp.visibleBars = clampBars(vp.visibleBars * 0.85);
+      } else if (e.key === 'ArrowDown' || e.key === '-') {
+        vp.visibleBars = clampBars(vp.visibleBars / 0.85);
+      } else if (e.key === 'End') {
+        vp.rightOffsetBars = 0;
+      } else if (e.key === 'Home') {
+        vp.rightOffsetBars = clampOffset(Infinity);
+      } else {
+        handled = false;
+      }
+      if (handled) e.preventDefault();
+    };
+    window.addEventListener('keydown', onKeyDown);
 
     canvas.addEventListener('wheel', onWheel, { passive: false });
     canvas.addEventListener('mousedown', onMouseDown);
@@ -309,7 +413,7 @@ export const MainChartCanvas: React.FC<MainChartCanvasProps> = ({
       const mode = activeTabRef.current;
       const step = priceStepRef.current;
       const draft = draftDrawingRef.current;
-      const sig = `${market.timestamp}|${width}x${height}|${dpr}|${mode}|${step}|${vp.visibleBars.toFixed(2)}|${vp.rightOffsetBars.toFixed(2)}|${vp.pricePanOffset.toFixed(2)}|${vp.hoverX ?? ''}|${vp.hoverY ?? ''}|${drawingsRef.current.length}|${draft ? `${draft.barIndex2.toFixed(2)}:${draft.price2.toFixed(1)}` : ''}`;
+      const sig = `${market.timestamp}|${width}x${height}|${dpr}|${mode}|${step}|${JSON.stringify(settingsRef.current)}|${vp.visibleBars.toFixed(2)}|${vp.rightOffsetBars.toFixed(2)}|${JSON.stringify(interactionRef.current.manualRange)}|${vp.hoverX ?? ''}|${vp.hoverY ?? ''}|${drawingsRef.current.length}|${draft ? `${draft.barIndex2.toFixed(2)}:${draft.price2.toFixed(1)}` : ''}`;
       if (sig === lastDrawSig) return;
       lastDrawSig = sig;
 
@@ -321,7 +425,7 @@ export const MainChartCanvas: React.FC<MainChartCanvasProps> = ({
         height - TOP_PAD - BOTTOM_AXIS_H - (showFooter ? FOOTER_TOTAL_H : 0),
       );
 
-      const visibleCount = Math.max(5, Math.min(bars.length, vp.visibleBars));
+      const visibleCount = Math.max(2, vp.visibleBars);
       const endFloat = bars.length - vp.rightOffsetBars;
       const startFloat = endFloat - visibleCount;
       const startIdx = Math.max(0, Math.floor(startFloat));
@@ -340,10 +444,15 @@ export const MainChartCanvas: React.FC<MainChartCanvasProps> = ({
         rawMin = market.stats.ltp - 18;
         rawMax = market.stats.ltp + 18;
       }
+      const cfg = settingsRef.current;
       const baseSpan = Math.max(step * 7, rawMax - rawMin);
       const pad = baseSpan * 0.13;
-      const minPrice = rawMin - pad + vp.pricePanOffset;
-      const maxPrice = rawMax + pad + vp.pricePanOffset;
+      // clusters mode draws a 4-line stats header above each bar's high
+      const headPx = mode === 'clusters' && cfg.showBarStats ? 58 : 0;
+      const headPrice = ((baseSpan + 2 * pad) * headPx) / Math.max(1, plotH - headPx);
+      const manual = interactionRef.current.manualRange;
+      const minPrice = manual ? manual.min : rawMin - pad;
+      const maxPrice = manual ? manual.max : rawMax + pad + headPrice;
       const priceSpan = Math.max(1, maxPrice - minPrice);
 
       interactionRef.current.lastMinPrice = minPrice;
@@ -351,6 +460,8 @@ export const MainChartCanvas: React.FC<MainChartCanvasProps> = ({
       interactionRef.current.lastStartIndex = startFloat;
       interactionRef.current.lastVisibleCount = visibleCount;
       interactionRef.current.lastPlotWidth = plotW;
+      if (realtimeBtnRef.current) realtimeBtnRef.current.style.display = vp.rightOffsetBars > 0.5 ? '' : 'none';
+      if (autoBtnRef.current) autoBtnRef.current.style.display = manual ? '' : 'none';
       interactionRef.current.lastPlotHeight = plotH;
 
       const barToX = (idx: number) => LEFT_PAD + ((idx - startFloat) / visibleCount) * plotW;
@@ -360,14 +471,14 @@ export const MainChartCanvas: React.FC<MainChartCanvasProps> = ({
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
       // Deep obsidian canvas background
-      ctx.fillStyle = '#070A10';
+      ctx.fillStyle = '#000000';
       ctx.fillRect(0, 0, width, height);
 
       // Horizontal price gridlines
       const niceGridStep = choosePriceGridStep(priceSpan, plotH);
       const firstGridPrice = Math.ceil(minPrice / niceGridStep) * niceGridStep;
 
-      ctx.strokeStyle = 'rgba(22, 31, 48, 0.72)';
+      ctx.strokeStyle = 'rgba(38, 38, 38, 0.72)';
       ctx.lineWidth = 1;
       ctx.font = '500 10px "JetBrains Mono", monospace';
       ctx.textAlign = 'left';
@@ -381,7 +492,7 @@ export const MainChartCanvas: React.FC<MainChartCanvasProps> = ({
         ctx.lineTo(LEFT_PAD + plotW, y);
         ctx.stroke();
 
-        ctx.fillStyle = '#64748B';
+        ctx.fillStyle = '#787B86';
         ctx.fillText(formatPrice(gp), LEFT_PAD + plotW + 8, y);
       }
 
@@ -391,13 +502,13 @@ export const MainChartCanvas: React.FC<MainChartCanvasProps> = ({
         if (i % timeLabelEvery !== 0) continue;
         const cx = Math.round(barToX(i) + colW * 0.5) + 0.5;
         if (cx < LEFT_PAD || cx > LEFT_PAD + plotW) continue;
-        ctx.strokeStyle = 'rgba(22, 31, 48, 0.5)';
+        ctx.strokeStyle = 'rgba(38, 38, 38, 0.5)';
         ctx.beginPath();
         ctx.moveTo(cx, TOP_PAD);
         ctx.lineTo(cx, TOP_PAD + plotH);
         ctx.stroke();
 
-        ctx.fillStyle = '#64748B';
+        ctx.fillStyle = '#787B86';
         ctx.textAlign = 'center';
         ctx.fillText(formatBarTimeIst(bars[i].openTime), cx, height - BOTTOM_AXIS_H / 2);
       }
@@ -429,11 +540,11 @@ export const MainChartCanvas: React.FC<MainChartCanvasProps> = ({
           const bidIntensity = rl.bidQty / maxRest;
 
           if (askIntensity > 0.14) {
-            ctx.fillStyle = `rgba(244, 63, 94, ${(askIntensity * 0.28).toFixed(3)})`;
+            ctx.fillStyle = `rgba(242, 54, 69, ${(askIntensity * 0.28).toFixed(3)})`;
             ctx.fillRect(LEFT_PAD, yTop, plotW, Math.max(1.5, bandH));
           }
           if (bidIntensity > 0.14) {
-            ctx.fillStyle = `rgba(16, 185, 129, ${(bidIntensity * 0.28).toFixed(3)})`;
+            ctx.fillStyle = `rgba(34, 171, 148, ${(bidIntensity * 0.28).toFixed(3)})`;
             ctx.fillRect(LEFT_PAD, yTop, plotW, Math.max(1.5, bandH));
           }
         }
@@ -445,18 +556,18 @@ export const MainChartCanvas: React.FC<MainChartCanvasProps> = ({
           const yTop = priceToY(p + bandStep);
           if (rl.askQty > rl.bidQty) {
             const bw = (rl.askQty / maxRest) * histMaxW;
-            ctx.fillStyle = 'rgba(244, 63, 94, 0.45)';
+            ctx.fillStyle = 'rgba(242, 54, 69, 0.45)';
             ctx.fillRect(LEFT_PAD + plotW - bw, yTop, bw, Math.max(2, bandH - 1));
           } else if (rl.bidQty > 0) {
             const bw = (rl.bidQty / maxRest) * histMaxW;
-            ctx.fillStyle = 'rgba(16, 185, 129, 0.45)';
+            ctx.fillStyle = 'rgba(34, 171, 148, 0.45)';
             ctx.fillRect(LEFT_PAD + plotW - bw, yTop, bw, Math.max(2, bandH - 1));
           }
         }
       }
 
       // 2. Ultra-subtle Institutional Absorption Zones with Right-Anchored Pill Tags
-      for (const zone of market.liquidityZones) {
+      for (const zone of cfg.showLiquidityZones ? market.liquidityZones : []) {
         const x1 = Math.max(LEFT_PAD, barToX(zone.startBarIndex));
         const x2 = LEFT_PAD + plotW;
         if (x2 <= x1) continue;
@@ -466,11 +577,11 @@ export const MainChartCanvas: React.FC<MainChartCanvasProps> = ({
         if (y2 < TOP_PAD || y1 > TOP_PAD + plotH) continue;
 
         const isAskZone = zone.side === 'ASK';
-        ctx.fillStyle = isAskZone ? 'rgba(244, 63, 94, 0.07)' : 'rgba(16, 185, 129, 0.07)';
+        ctx.fillStyle = isAskZone ? 'rgba(242, 54, 69, 0.07)' : 'rgba(34, 171, 148, 0.07)';
         ctx.fillRect(x1, y1, x2 - x1, zh);
 
         // Crisp top/bottom zone boundary hairlines
-        ctx.strokeStyle = isAskZone ? 'rgba(244, 63, 94, 0.24)' : 'rgba(16, 185, 129, 0.24)';
+        ctx.strokeStyle = isAskZone ? 'rgba(242, 54, 69, 0.24)' : 'rgba(34, 171, 148, 0.24)';
         ctx.lineWidth = 1;
         ctx.beginPath();
         ctx.moveTo(x1, Math.round(y1) + 0.5);
@@ -487,8 +598,8 @@ export const MainChartCanvas: React.FC<MainChartCanvasProps> = ({
         const tagX = LEFT_PAD + plotW - tw - 6;
         const tagY = Math.max(TOP_PAD + 4, Math.min(TOP_PAD + plotH - th - 4, y1 + 4));
 
-        ctx.fillStyle = isAskZone ? 'rgba(10, 14, 22, 0.88)' : 'rgba(10, 14, 22, 0.88)';
-        ctx.strokeStyle = isAskZone ? 'rgba(244, 63, 94, 0.42)' : 'rgba(16, 185, 129, 0.42)';
+        ctx.fillStyle = isAskZone ? 'rgba(10, 10, 10, 0.88)' : 'rgba(10, 10, 10, 0.88)';
+        ctx.strokeStyle = isAskZone ? 'rgba(242, 54, 69, 0.42)' : 'rgba(34, 171, 148, 0.42)';
         ctx.lineWidth = 1;
         ctx.beginPath();
         ctx.roundRect(tagX, tagY, tw, th, 4);
@@ -502,7 +613,7 @@ export const MainChartCanvas: React.FC<MainChartCanvasProps> = ({
       }
 
       // 3. Volume Histogram Backdrop for Order Flow / Liquidity Modes
-      if (mode !== 'footprint') {
+      if (!isWideMode(mode)) {
         let maxBarVol = 1;
         for (let i = startIdx; i <= endIdx; i++) {
           if (bars[i].volume > maxBarVol) maxBarVol = bars[i].volume;
@@ -514,7 +625,7 @@ export const MainChartCanvas: React.FC<MainChartCanvasProps> = ({
           const vh = (b.volume / maxBarVol) * volMaxH;
           const bw = Math.max(2, colW * 0.58);
           ctx.fillStyle =
-            b.close >= b.open ? 'rgba(16, 185, 129, 0.20)' : 'rgba(244, 63, 94, 0.20)';
+            b.close >= b.open ? 'rgba(34, 171, 148, 0.20)' : 'rgba(242, 54, 69, 0.20)';
           ctx.fillRect(x + (colW - bw) / 2, TOP_PAD + plotH - vh, bw, vh);
         }
       }
@@ -527,9 +638,11 @@ export const MainChartCanvas: React.FC<MainChartCanvasProps> = ({
         const b = bars[i];
         const x = barToX(i);
         const isBull = b.close >= b.open;
-        const candleColor = isBull ? '#10B981' : '#F43F5E';
+        const candleColor = isBull ? cfg.bullColor : cfg.bearColor;
 
-        if (mode === 'footprint') {
+        if (mode === 'clusters') {
+          drawClusterBar(ctx, b, i > 0 ? bars[i - 1] : null, x, colW, step, priceToY, cfg);
+        } else if (mode === 'footprint') {
           // Sleek 4px candlestick body + 1px wick on far-left edge of column
           const stripW = 4;
           const stripX = Math.round(x + 4);
@@ -573,23 +686,23 @@ export const MainChartCanvas: React.FC<MainChartCanvasProps> = ({
               // Subtle warm amber tint on POC
               ctx.fillStyle = 'rgba(245, 158, 11, 0.11)';
             } else if (lvl.delta >= 0) {
-              ctx.fillStyle = `rgba(16, 185, 129, ${cellAlpha})`;
+              ctx.fillStyle = `rgba(34, 171, 148, ${cellAlpha})`;
             } else {
-              ctx.fillStyle = `rgba(244, 63, 94, ${cellAlpha})`;
+              ctx.fillStyle = `rgba(242, 54, 69, ${cellAlpha})`;
             }
             ctx.fillRect(cellX, ry, cellW, cellH);
 
             // Subtle hairline cell border for institutional structure
-            ctx.strokeStyle = 'rgba(22, 31, 48, 0.55)';
+            ctx.strokeStyle = 'rgba(38, 38, 38, 0.55)';
             ctx.lineWidth = 1;
             ctx.strokeRect(cellX + 0.5, Math.round(yTop) + 0.5, cellW - 1, Math.max(2, ch - 1));
 
             // Diagonal Imbalances: crisp 2px side accent bar (NOT painting entire box loud red/green)
-            if (lvl.bidImbalance) {
+            if (cfg.showImbalances && lvl.bidImbalance) {
               ctx.fillStyle = '#FB7185';
               ctx.fillRect(cellX, ry, 2, cellH);
             }
-            if (lvl.askImbalance) {
+            if (cfg.showImbalances && lvl.askImbalance) {
               ctx.fillStyle = '#34D399';
               ctx.fillRect(cellX + cellW - 2, ry, 2, cellH);
             }
@@ -613,14 +726,14 @@ export const MainChartCanvas: React.FC<MainChartCanvasProps> = ({
               ctx.fillStyle = lvl.bidImbalance
                 ? '#FB7185'
                 : lvl.bidVol >= lvl.askVol
-                  ? '#CBD5E1'
-                  : '#64748B';
+                  ? '#D1D4DC'
+                  : '#787B86';
               ctx.fillText(formatCellVol(lvl.bidVol), midX - 5, cy);
 
               // Subtle vertical divider "│"
               ctx.font = `400 ${fontSize}px "JetBrains Mono", monospace`;
               ctx.textAlign = 'center';
-              ctx.fillStyle = '#334155';
+              ctx.fillStyle = '#3A3A3A';
               ctx.fillText('│', midX, cy - 0.5);
 
               // Ask volume (right of center divider)
@@ -629,8 +742,8 @@ export const MainChartCanvas: React.FC<MainChartCanvasProps> = ({
               ctx.fillStyle = lvl.askImbalance
                 ? '#34D399'
                 : lvl.askVol >= lvl.bidVol
-                  ? '#CBD5E1'
-                  : '#64748B';
+                  ? '#D1D4DC'
+                  : '#787B86';
               ctx.fillText(formatCellVol(lvl.askVol), midX + 5, cy);
             }
           }
@@ -663,7 +776,7 @@ export const MainChartCanvas: React.FC<MainChartCanvasProps> = ({
               ctx.beginPath();
               ctx.arc(cx, sy, radius, 0, Math.PI * 2);
               ctx.fillStyle =
-                sw.side === 'BUY' ? 'rgba(16, 185, 129, 0.26)' : 'rgba(244, 63, 94, 0.26)';
+                sw.side === 'BUY' ? 'rgba(34, 171, 148, 0.26)' : 'rgba(242, 54, 69, 0.26)';
               ctx.fill();
               ctx.strokeStyle = sw.side === 'BUY' ? '#34D399' : '#FB7185';
               ctx.lineWidth = 1.15;
@@ -675,6 +788,7 @@ export const MainChartCanvas: React.FC<MainChartCanvasProps> = ({
 
       // 5. Smooth 1.5px Amber VWAP Line
       ctx.save();
+      if (cfg.showVwap) {
       ctx.beginPath();
       let startedVwap = false;
       for (let i = startIdx; i <= endIdx; i++) {
@@ -693,6 +807,7 @@ export const MainChartCanvas: React.FC<MainChartCanvasProps> = ({
       ctx.strokeStyle = '#F59E0B';
       ctx.lineWidth = 1.5;
       ctx.stroke();
+      }
       ctx.restore();
 
       // 6. User Drawings
@@ -710,7 +825,7 @@ export const MainChartCanvas: React.FC<MainChartCanvasProps> = ({
         ctx.save();
         ctx.setLineDash([3, 3]);
         ctx.strokeStyle =
-          market.stats.pointChange >= 0 ? 'rgba(16, 185, 129, 0.65)' : 'rgba(244, 63, 94, 0.65)';
+          market.stats.pointChange >= 0 ? 'rgba(34, 171, 148, 0.65)' : 'rgba(242, 54, 69, 0.65)';
         ctx.lineWidth = 1;
         ctx.beginPath();
         ctx.moveTo(LEFT_PAD, ltpY);
@@ -730,7 +845,7 @@ export const MainChartCanvas: React.FC<MainChartCanvasProps> = ({
       ) {
         ctx.save();
         ctx.setLineDash([4, 4]);
-        ctx.strokeStyle = 'rgba(0, 229, 255, 0.45)';
+        ctx.strokeStyle = 'rgba(148, 163, 184, 0.55)';
         ctx.lineWidth = 1;
         ctx.beginPath();
         ctx.moveTo(Math.round(vp.hoverX) + 0.5, TOP_PAD);
@@ -749,11 +864,11 @@ export const MainChartCanvas: React.FC<MainChartCanvasProps> = ({
         const row1Y = footerY;
         const row2Y = footerY + FOOTER_ROW_H;
 
-        ctx.fillStyle = '#080C14';
+        ctx.fillStyle = '#0A0A0A';
         ctx.fillRect(0, footerY, width, FOOTER_TOTAL_H);
 
         // Horizontal table dividers
-        ctx.strokeStyle = '#161F30';
+        ctx.strokeStyle = '#1F1F1F';
         ctx.lineWidth = 1;
         ctx.beginPath();
         ctx.moveTo(0, Math.round(row1Y) + 0.5);
@@ -773,20 +888,20 @@ export const MainChartCanvas: React.FC<MainChartCanvasProps> = ({
           const isPos = b.delta >= 0;
 
           // Subtle Delta tint on Row 1
-          ctx.fillStyle = isPos ? 'rgba(16, 185, 129, 0.11)' : 'rgba(244, 63, 94, 0.11)';
+          ctx.fillStyle = isPos ? 'rgba(34, 171, 148, 0.11)' : 'rgba(242, 54, 69, 0.11)';
           ctx.fillRect(x + 2, row1Y + 2, Math.max(4, colW - 4), FOOTER_ROW_H - 3);
 
           // Subtle Vol neutral cell on Row 2
-          ctx.fillStyle = 'rgba(22, 31, 48, 0.42)';
+          ctx.fillStyle = 'rgba(38, 38, 38, 0.42)';
           ctx.fillRect(x + 2, row2Y + 2, Math.max(4, colW - 4), FOOTER_ROW_H - 3);
 
           if (colW >= 36) {
             ctx.font = '600 9.5px "JetBrains Mono", monospace';
-            ctx.fillStyle = isPos ? '#10B981' : '#F43F5E';
+            ctx.fillStyle = isPos ? '#22AB94' : '#F23645';
             ctx.fillText(formatCompactNumber(b.delta, true), cx, row1Y + FOOTER_ROW_H / 2 + 0.5);
 
             ctx.font = '500 9.5px "JetBrains Mono", monospace';
-            ctx.fillStyle = '#CBD5E1';
+            ctx.fillStyle = '#D1D4DC';
             ctx.fillText(formatCompactNumber(b.volume), cx, row2Y + FOOTER_ROW_H / 2 + 0.5);
           }
         }
@@ -794,13 +909,13 @@ export const MainChartCanvas: React.FC<MainChartCanvasProps> = ({
         // Right-axis table row labels
         ctx.textAlign = 'left';
         ctx.font = '600 9.5px "Inter", sans-serif';
-        ctx.fillStyle = '#64748B';
+        ctx.fillStyle = '#787B86';
         ctx.fillText('Bar Δ', LEFT_PAD + plotW + 8, row1Y + FOOTER_ROW_H / 2 + 0.5);
         ctx.fillText('Vol', LEFT_PAD + plotW + 8, row2Y + FOOTER_ROW_H / 2 + 0.5);
       }
 
       // 10. Axis Borders
-      ctx.strokeStyle = '#161F30';
+      ctx.strokeStyle = '#1F1F1F';
       ctx.lineWidth = 1;
       ctx.beginPath();
       ctx.moveTo(LEFT_PAD + plotW + 0.5, 0);
@@ -820,7 +935,7 @@ export const MainChartCanvas: React.FC<MainChartCanvasProps> = ({
             : Math.max(TOP_PAD + 9, clampedLtpY - 18);
       }
 
-      if (rawVwapY >= TOP_PAD - 10 && rawVwapY <= TOP_PAD + plotH + 10) {
+      if (cfg.showVwap && rawVwapY >= TOP_PAD - 10 && rawVwapY <= TOP_PAD + plotH + 10) {
         drawAxisTag(
           ctx,
           LEFT_PAD + plotW + 3,
@@ -828,12 +943,12 @@ export const MainChartCanvas: React.FC<MainChartCanvasProps> = ({
           RIGHT_AXIS_W - 6,
           formatPrice(market.stats.vwap),
           '#F59E0B',
-          '#05070B',
+          '#000000',
         );
       }
 
       if (ltpY >= TOP_PAD - 10 && ltpY <= TOP_PAD + plotH + 10) {
-        const ltpBg = market.stats.pointChange >= 0 ? '#10B981' : '#F43F5E';
+        const ltpBg = market.stats.pointChange >= 0 ? '#22AB94' : '#F23645';
         drawAxisTag(
           ctx,
           LEFT_PAD + plotW + 3,
@@ -841,7 +956,7 @@ export const MainChartCanvas: React.FC<MainChartCanvasProps> = ({
           RIGHT_AXIS_W - 6,
           formatPrice(ltp),
           ltpBg,
-          '#05070B',
+          '#000000',
         );
       }
 
@@ -860,8 +975,8 @@ export const MainChartCanvas: React.FC<MainChartCanvasProps> = ({
           vp.hoverY,
           RIGHT_AXIS_W - 6,
           formatPrice(vp.hoverPrice),
-          '#00E5FF',
-          '#05070B',
+          '#2A2A2A',
+          '#E2E8F0',
         );
 
         const hoveredBar = bars[vp.hoverBarIndex];
@@ -875,10 +990,10 @@ export const MainChartCanvas: React.FC<MainChartCanvasProps> = ({
             height - BOTTOM_AXIS_H / 2,
             pillW,
             formatBarTimeIst(hoveredBar.openTime),
-            '#161F30',
-            '#00E5FF',
+            '#2A2A2A',
+            '#E2E8F0',
           );
-          drawHoverTooltip(ctx, hoveredBar, vp.hoverX, vp.hoverY, LEFT_PAD + plotW, TOP_PAD + plotH);
+          if (cfg.showCrosshairTooltip) drawHoverTooltip(ctx, hoveredBar, vp.hoverX, vp.hoverY, LEFT_PAD + plotW, TOP_PAD + plotH);
         }
       }
 
@@ -889,15 +1004,17 @@ export const MainChartCanvas: React.FC<MainChartCanvasProps> = ({
           vp.hoverBarIndex !== null && bars[vp.hoverBarIndex]
             ? bars[vp.hoverBarIndex]
             : bars[bars.length - 1];
-        const deltaColor = targetBar.delta >= 0 ? '#10B981' : '#F43F5E';
-        const closeColor = targetBar.close >= targetBar.open ? '#10B981' : '#F43F5E';
+        const deltaColor = targetBar.delta >= 0 ? '#22AB94' : '#F23645';
+        const closeColor = targetBar.close >= targetBar.open ? '#22AB94' : '#F23645';
+        const chg = targetBar.close - targetBar.open;
+        const chgPct = (chg / Math.max(1, targetBar.open)) * 100;
         ohlcReadoutRef.current.innerHTML =
-          `<span class="text-[#64748B]">O</span> <span class="text-[#CBD5E1]">${formatPrice(targetBar.open)}</span> ` +
-          `<span class="text-[#64748B] ml-1">H</span> <span class="text-[#CBD5E1]">${formatPrice(targetBar.high)}</span> ` +
-          `<span class="text-[#64748B] ml-1">L</span> <span class="text-[#CBD5E1]">${formatPrice(targetBar.low)}</span> ` +
-          `<span class="text-[#64748B] ml-1">C</span> <span style="color:${closeColor}">${formatPrice(targetBar.close)}</span> ` +
-          `<span class="text-[#64748B] ml-1.5">Δ</span> <span style="color:${deltaColor}">${formatCompactNumber(targetBar.delta, true)}</span> ` +
-          `<span class="text-[#64748B] ml-1">POC</span> <span class="text-[#F59E0B]">${formatPrice(targetBar.pocPrice)}</span>`;
+          `<span class="text-[#787B86]">O</span> <span class="text-[#D1D4DC]">${formatPrice(targetBar.open)}</span> ` +
+          `<span class="text-[#787B86] ml-1">H</span> <span class="text-[#D1D4DC]">${formatPrice(targetBar.high)}</span> ` +
+          `<span class="text-[#787B86] ml-1">L</span> <span class="text-[#D1D4DC]">${formatPrice(targetBar.low)}</span> ` +
+          `<span class="text-[#787B86] ml-1">C</span> <span style="color:${closeColor}">${formatPrice(targetBar.close)}</span> ` +
+          `<span style="color:${closeColor}" class="ml-1">${chg >= 0 ? '+' : ''}${chg.toFixed(2)} (${chgPct >= 0 ? '+' : ''}${chgPct.toFixed(2)}%)</span> ` +
+          `<span class="text-[#787B86] ml-1.5">Δ</span> <span style="color:${deltaColor}">${formatCompactNumber(targetBar.delta, true)}</span>`;
       }
     };
 
@@ -912,129 +1029,52 @@ export const MainChartCanvas: React.FC<MainChartCanvasProps> = ({
       window.removeEventListener('mouseup', onMouseUp);
       canvas.removeEventListener('mouseleave', onMouseLeave);
       canvas.removeEventListener('dblclick', onDblClick);
+      window.removeEventListener('keydown', onKeyDown);
     };
   }, [marketRef, viewportRef]);
-
-  const tabs: Array<{ id: ChartTab; label: string }> = [
-    { id: 'footprint', label: 'Footprint' },
-    { id: 'orderflow', label: 'Order Flow' },
-    { id: 'liquidity', label: 'Liquidity' },
-  ];
-
-  const tools: Array<{ id: DrawingTool; label: string; icon: React.ReactNode }> = [
-    { id: 'crosshair', label: 'Crosshair & Pan', icon: <Crosshair className="w-3.5 h-3.5" /> },
-    { id: 'trendline', label: 'Trendline', icon: <GitCommitHorizontal className="w-3.5 h-3.5 -rotate-45" /> },
-    { id: 'horizontal', label: 'Horizontal Level', icon: <Minus className="w-3.5 h-3.5" /> },
-    { id: 'fib', label: 'Fibonacci Retracement', icon: <SlidersHorizontal className="w-3.5 h-3.5" /> },
-    { id: 'measure', label: 'Measure Range', icon: <Ruler className="w-3.5 h-3.5" /> },
-  ];
 
   return (
     <section
       aria-label="Main Order Flow Chart"
-      className="flex flex-col flex-1 min-h-0 bg-[#0A0E16] border border-[#161F30] rounded-lg overflow-hidden"
+      className="relative flex flex-col flex-1 min-h-0 bg-[#000000] overflow-hidden"
     >
-      {/* Unified Institutional Chart Header: Tabs + Compact Floating-Pill Drawing Toolbar + Live OHLC */}
-      <div className="flex items-center justify-between gap-2 px-3 h-9 border-b border-[#161F30] shrink-0 bg-[#080C14]">
-        <div className="flex items-center gap-3 min-w-0">
-          {/* Chart Mode Tabs */}
-          <div className="flex items-center gap-1" role="tablist" aria-label="Chart View Mode">
-            {tabs.map((tab) => {
-              const isActive = activeTab === tab.id;
-              return (
-                <button
-                  key={tab.id}
-                  type="button"
-                  role="tab"
-                  aria-selected={isActive}
-                  onClick={() => onTabChange(tab.id)}
-                  className={`relative px-2.5 h-9 text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                    isActive
-                      ? 'text-[#00E5FF]'
-                      : 'text-[#64748B] hover:text-[#CBD5E1]'
-                  }`}
-                >
-                  {tab.label}
-                  {isActive && (
-                    <span className="absolute bottom-0 left-1 right-1 h-[2px] bg-[#00E5FF]" />
-                  )}
-                </button>
-              );
-            })}
-          </div>
-
-          <div className="w-px h-4 bg-[#161F30] shrink-0" />
-
-          {/* Compact Segmented Pill Drawing Toolbar (decluttered from sidebar) */}
-          <div
-            className="flex items-center gap-0.5 bg-[#05070B] border border-[#161F30] rounded-md p-0.5 shrink-0"
-            role="toolbar"
-            aria-label="Chart drawing tools"
-          >
-            {tools.map((tool) => {
-              const active = activeTool === tool.id;
-              return (
-                <button
-                  key={tool.id}
-                  type="button"
-                  onClick={() => setActiveTool(tool.id)}
-                  title={tool.label}
-                  aria-label={tool.label}
-                  aria-pressed={active}
-                  className={`w-6 h-6 rounded-[4px] flex items-center justify-center transition-colors cursor-pointer ${
-                    active
-                      ? 'bg-cyan-500/15 text-[#00E5FF]'
-                      : 'text-[#64748B] hover:text-[#F8FAFC] hover:bg-[#111827]'
-                  }`}
-                >
-                  {tool.icon}
-                </button>
-              );
-            })}
-
-            <div className="w-px h-3.5 bg-[#161F30] mx-0.5" />
-
-            <button
-              type="button"
-              onClick={handleClearDrawings}
-              title={`Clear Drawings${drawingCount > 0 ? ` (${drawingCount})` : ''}`}
-              aria-label="Clear drawings"
-              className={`w-6 h-6 rounded-[4px] flex items-center justify-center transition-colors cursor-pointer ${
-                drawingCount > 0
-                  ? 'text-[#FB7185] hover:bg-rose-500/15'
-                  : 'text-[#64748B] hover:text-[#CBD5E1] hover:bg-[#111827]'
-              }`}
-            >
-              <Trash2 className="w-3.5 h-3.5" />
-            </button>
-          </div>
-        </div>
-
-        {/* Live OHLC + VWAP Legend + Reset View */}
-        <div className="flex items-center gap-2 min-w-0">
-          <div
-            ref={ohlcReadoutRef}
-            className="font-num text-[10.5px] whitespace-nowrap hidden xl:block"
-            aria-label="Active bar OHLC and delta"
-          />
-          <span
-            title={`Footprint Step ${priceStep}pt · Imbalance ${imbalanceRatio}%`}
-            className="inline-flex items-center gap-1 text-[10px] text-[#F59E0B] font-num whitespace-nowrap shrink-0 pl-1 border-l border-[#161F30]"
-          >
-            <span className="w-2 h-[2px] bg-[#F59E0B] rounded-full" />
-            VWAP
-          </span>
-          <button
-            type="button"
-            onClick={handleResetView}
-            title="Reset zoom and pan"
-            aria-label="Reset chart view"
-            className="p-1 rounded text-[#64748B] hover:text-[#00E5FF] hover:bg-[#161F30]/70 transition-colors cursor-pointer shrink-0"
-          >
-            <RotateCcw className="w-3.5 h-3.5" />
-          </button>
-        </div>
+      {/* TradingView-style legend overlay */}
+      <div className="pointer-events-none absolute left-3 right-[112px] top-2 z-10 flex items-center gap-3 text-[12px] overflow-hidden">
+        <span className="font-medium text-[#E2E8F0] whitespace-nowrap">{legend}</span>
+        <span ref={ohlcReadoutRef} className="font-num text-[11px] whitespace-nowrap" aria-label="Active bar OHLC and delta" />
       </div>
+      <div className="absolute right-[82px] bottom-8 z-10 flex gap-1">
+        <button
+          ref={autoBtnRef}
+          type="button"
+          onClick={() => { interactionRef.current.manualRange = null; }}
+          title="Auto-scale price (Alt+A)"
+          style={{ display: 'none' }}
+          className="h-6 px-2 rounded bg-[#1A1A1A] border border-[#262626] text-[11px] font-semibold text-[#D1D4DC] hover:bg-[#262626] cursor-pointer"
+        >
+          AUTO
+        </button>
+        <button
+          ref={realtimeBtnRef}
+          type="button"
+          onClick={() => { viewportRef.current.rightOffsetBars = 0; }}
+          title="Scroll to the most recent bar (End)"
+          aria-label="Scroll to the most recent bar"
+          style={{ display: 'none' }}
+          className="h-6 w-7 rounded bg-[#1A1A1A] border border-[#262626] text-[#D1D4DC] hover:bg-[#262626] cursor-pointer flex items-center justify-center"
+        >
+          <ChevronsRight className="w-4 h-4" />
+        </button>
+      </div>
+      <button
+        type="button"
+        onClick={handleResetView}
+        title="Reset chart view (Alt+R, double-click chart)"
+        aria-label="Reset chart view"
+        className="absolute right-[82px] top-2 z-10 p-1 rounded text-[#787B86] hover:text-[#E2E8F0] hover:bg-[#1A1A1A] transition-colors cursor-pointer"
+      >
+        <RotateCcw className="w-3.5 h-3.5" />
+      </button>
 
       {/* Full-Width HiDPI HTML5 2D Canvas Surface */}
       <div
@@ -1055,6 +1095,8 @@ export const MainChartCanvas: React.FC<MainChartCanvasProps> = ({
     </section>
   );
 };
+
+const isWideMode = (mode: ChartTab) => mode === 'clusters' || mode === 'footprint';
 
 function formatCellVol(v: number): string {
   if (v >= 1000) return `${(v / 1000).toFixed(1)}k`;
@@ -1108,8 +1150,8 @@ function drawHoverTooltip(
   const ty = hy + 14 + h > maxBottom ? hy - h - 14 : hy + 14;
 
   ctx.save();
-  ctx.fillStyle = 'rgba(10, 14, 22, 0.96)';
-  ctx.strokeStyle = '#1E293B';
+  ctx.fillStyle = 'rgba(10, 10, 10, 0.96)';
+  ctx.strokeStyle = '#1F1F1F';
   ctx.lineWidth = 1;
   ctx.beginPath();
   ctx.roundRect(tx, ty, w, h, 6);
@@ -1117,10 +1159,10 @@ function drawHoverTooltip(
   ctx.stroke();
 
   const rows: Array<[string, string, string]> = [
-    ['Time', formatBarTimeIst(bar.openTime) + ' IST', '#94A3B8'],
-    ['O / C', `${bar.open.toFixed(1)} / ${bar.close.toFixed(1)}`, bar.close >= bar.open ? '#10B981' : '#F43F5E'],
+    ['Time', formatBarTimeIst(bar.openTime) + ' IST', '#9598A1'],
+    ['O / C', `${bar.open.toFixed(1)} / ${bar.close.toFixed(1)}`, bar.close >= bar.open ? '#22AB94' : '#F23645'],
     ['H / L', `${bar.high.toFixed(1)} / ${bar.low.toFixed(1)}`, '#F8FAFC'],
-    ['Bar Δ', formatCompactNumber(bar.delta, true), bar.delta >= 0 ? '#10B981' : '#F43F5E'],
+    ['Bar Δ', formatCompactNumber(bar.delta, true), bar.delta >= 0 ? '#22AB94' : '#F23645'],
     ['Vol / POC', `${formatCompactNumber(bar.volume)} · ${bar.pocPrice.toFixed(0)}`, '#F59E0B'],
   ];
 
@@ -1129,7 +1171,7 @@ function drawHoverTooltip(
   rows.forEach(([label, val, color], idx) => {
     const ry = ty + 13 + idx * 15;
     ctx.textAlign = 'left';
-    ctx.fillStyle = '#64748B';
+    ctx.fillStyle = '#787B86';
     ctx.fillText(label, tx + 8, ry);
     ctx.textAlign = 'right';
     ctx.fillStyle = color;
@@ -1153,7 +1195,7 @@ function drawAnnotation(
 
   ctx.save();
   if (d.type === 'horizontal') {
-    ctx.strokeStyle = '#00E5FF';
+    ctx.strokeStyle = '#2962FF';
     ctx.lineWidth = 1.25;
     ctx.setLineDash([5, 4]);
     ctx.beginPath();
@@ -1162,19 +1204,19 @@ function drawAnnotation(
     ctx.stroke();
 
     ctx.setLineDash([]);
-    ctx.fillStyle = '#00E5FF';
+    ctx.fillStyle = '#2962FF';
     ctx.font = '600 9px "JetBrains Mono", monospace';
     ctx.textAlign = 'left';
     ctx.textBaseline = 'bottom';
     ctx.fillText(`LVL ${formatPrice(d.price1)}`, leftPad + 6, y1 - 3);
   } else if (d.type === 'trendline') {
-    ctx.strokeStyle = '#00E5FF';
+    ctx.strokeStyle = '#2962FF';
     ctx.lineWidth = 1.5;
     ctx.beginPath();
     ctx.moveTo(x1, y1);
     ctx.lineTo(x2, y2);
     ctx.stroke();
-    ctx.fillStyle = '#00E5FF';
+    ctx.fillStyle = '#2962FF';
     ctx.beginPath();
     ctx.arc(x1, y1, 3, 0, Math.PI * 2);
     ctx.arc(x2, y2, 3, 0, Math.PI * 2);
@@ -1188,13 +1230,13 @@ function drawAnnotation(
       const fp = d.price1 + (d.price2 - d.price1) * r;
       const fy = priceToY(fp);
       ctx.strokeStyle =
-        r === 0.618 || r === 0.5 ? 'rgba(245, 158, 11, 0.8)' : 'rgba(0, 229, 255, 0.45)';
+        r === 0.618 || r === 0.5 ? 'rgba(245, 158, 11, 0.8)' : 'rgba(41, 98, 255, 0.45)';
       ctx.lineWidth = 1;
       ctx.beginPath();
       ctx.moveTo(rx1, Math.round(fy) + 0.5);
       ctx.lineTo(rx1 + rw, Math.round(fy) + 0.5);
       ctx.stroke();
-      ctx.fillStyle = '#94A3B8';
+      ctx.fillStyle = '#9598A1';
       ctx.font = '500 9px "JetBrains Mono", monospace';
       ctx.textAlign = 'left';
       ctx.textBaseline = 'bottom';
@@ -1210,13 +1252,13 @@ function drawAnnotation(
     const barDiff = Math.round(Math.abs(d.barIndex2 - d.barIndex1));
     const isUp = pts >= 0;
 
-    ctx.fillStyle = isUp ? 'rgba(16, 185, 129, 0.14)' : 'rgba(244, 63, 94, 0.14)';
-    ctx.strokeStyle = isUp ? '#10B981' : '#F43F5E';
+    ctx.fillStyle = isUp ? 'rgba(34, 171, 148, 0.14)' : 'rgba(242, 54, 69, 0.14)';
+    ctx.strokeStyle = isUp ? '#22AB94' : '#F23645';
     ctx.lineWidth = 1;
     ctx.fillRect(rx, ry, rw, rh);
     ctx.strokeRect(rx, ry, rw, rh);
 
-    ctx.fillStyle = '#0A0E16';
+    ctx.fillStyle = '#0A0A0A';
     ctx.fillRect(rx + 4, ry + 4, 134, 18);
     ctx.fillStyle = isUp ? '#34D399' : '#FB7185';
     ctx.font = '600 9.5px "JetBrains Mono", monospace';
@@ -1229,4 +1271,131 @@ function drawAnnotation(
     );
   }
   ctx.restore();
+}
+
+/** Clusters mode: per bar a Volume column, candle, and Delta column, with stats header above. */
+function drawClusterBar(
+  ctx: CanvasRenderingContext2D,
+  b: FootprintBar,
+  prev: FootprintBar | null,
+  x: number,
+  colW: number,
+  step: number,
+  priceToY: (p: number) => number,
+  cfg: ChartSettings,
+) {
+  if (b.levels.length === 0) return;
+  const usable = colW - 10;
+  const candleW = Math.max(3, Math.min(7, colW * 0.06));
+  const gap = 2;
+  const cellW = Math.max(6, (usable - candleW - gap * 2) / 2);
+  const volX = x + 5;
+  const candleX = volX + cellW + gap;
+  const deltaX = candleX + candleW + gap;
+
+  let maxAbsDelta = 1;
+  let lo = Infinity;
+  let hi = -Infinity;
+  for (const l of b.levels) {
+    maxAbsDelta = Math.max(maxAbsDelta, Math.abs(l.delta));
+    lo = Math.min(lo, l.price);
+    hi = Math.max(hi, l.price);
+  }
+  const maxVol = Math.max(1, b.maxLevelVol);
+  const showText = cellW >= 24;
+  const font = cellW >= 40 ? 10 : 8.5;
+
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  for (const l of b.levels) {
+    const yTop = Math.round(priceToY(l.price + step)) + 1;
+    const h = Math.round(priceToY(l.price)) - yTop - 1;
+    if (h < 1) continue;
+    const vInt = l.totalVol / maxVol;
+    const dInt = Math.abs(l.delta) / maxAbsDelta;
+
+    // Volume cell: POC highlighted light grey, others tinted by level delta
+    ctx.fillStyle = l.isPoc
+      ? 'rgba(203, 213, 225, 0.78)'
+      : l.delta >= 0
+        ? `rgba(34, 171, 148, ${(0.06 + vInt * 0.26).toFixed(3)})`
+        : `rgba(242, 54, 69, ${(0.06 + vInt * 0.26).toFixed(3)})`;
+    ctx.fillRect(volX, yTop, cellW, h);
+
+    ctx.fillStyle =
+      l.delta >= 0
+        ? `rgba(34, 171, 148, ${(0.08 + dInt * 0.5).toFixed(3)})`
+        : `rgba(242, 54, 69, ${(0.08 + dInt * 0.5).toFixed(3)})`;
+    ctx.fillRect(deltaX, yTop, cellW, h);
+
+    if (cfg.showImbalances && l.bidImbalance) {
+      ctx.fillStyle = cfg.bearColor;
+      ctx.fillRect(volX, yTop, 2, h);
+    }
+    if (cfg.showImbalances && l.askImbalance) {
+      ctx.fillStyle = cfg.bullColor;
+      ctx.fillRect(deltaX + cellW - 2, yTop, 2, h);
+    }
+
+    if (showText && h >= 11) {
+      const cy = yTop + h / 2 + 0.5;
+      ctx.font = `600 ${font}px "JetBrains Mono", monospace`;
+      ctx.fillStyle = l.isPoc ? '#0A0A0A' : '#E2E8F0';
+      ctx.fillText(formatCompactNumber(l.totalVol), volX + cellW / 2, cy);
+      ctx.fillStyle = '#F1F5F9';
+      ctx.fillText(formatCompactNumber(l.delta), deltaX + cellW / 2, cy);
+    }
+  }
+
+  // Dotted outline around the bar's traded range
+  const boxTop = Math.round(priceToY(hi + step)) + 0.5;
+  const boxBot = Math.round(priceToY(lo)) + 0.5;
+  ctx.save();
+  ctx.setLineDash([2, 2]);
+  ctx.strokeStyle = 'rgba(226, 232, 240, 0.5)';
+  ctx.lineWidth = 1;
+  ctx.strokeRect(Math.round(volX) - 1.5, boxTop, deltaX + cellW - volX + 3, boxBot - boxTop);
+  ctx.restore();
+
+  // Candle in the middle slot
+  const color = b.close >= b.open ? cfg.bullColor : cfg.bearColor;
+  const wickX = Math.round(candleX + candleW / 2) + 0.5;
+  ctx.strokeStyle = color;
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  ctx.moveTo(wickX, priceToY(b.high));
+  ctx.lineTo(wickX, priceToY(b.low));
+  ctx.stroke();
+  const yO = priceToY(b.open);
+  const yC = priceToY(b.close);
+  ctx.fillStyle = color;
+  ctx.fillRect(candleX, Math.min(yO, yC), candleW, Math.max(2, Math.abs(yC - yO)));
+
+  // Stats header: Volume / Δ Chg over the volume column, Delta / Cum Δ over the delta column
+  if (!cfg.showBarStats || cellW < 26) return;
+  const sign = (v: number) => (v >= 0 ? cfg.bullColor : cfg.bearColor);
+  const dChg = prev ? b.delta - prev.delta : b.delta;
+  const lineH = 12.5;
+  const y0 = boxTop - 4 - lineH * 3.5;
+  const block = (cx: number, rows: Array<[string, string, string]>) => {
+    rows.forEach(([label, value, color], r) => {
+      const y = y0 + r * 2 * lineH;
+      ctx.font = '500 9px "Inter", sans-serif';
+      ctx.fillStyle = '#9598A1';
+      ctx.fillText(label, cx, y);
+      ctx.font = `700 ${cellW >= 40 ? 10 : 8.5}px "JetBrains Mono", monospace`;
+      ctx.fillStyle = color;
+      ctx.fillText(value, cx, y + lineH);
+    });
+  };
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  block(volX + cellW / 2, [
+    ['Volume', formatCompactNumber(b.volume), '#F1F5F9'],
+    ['Δ Chg', formatCompactNumber(dChg), sign(dChg)],
+  ]);
+  block(deltaX + cellW / 2, [
+    ['Delta', formatCompactNumber(b.delta), sign(b.delta)],
+    ['Cum Δ', formatCompactNumber(b.cvd), sign(b.cvd)],
+  ]);
 }

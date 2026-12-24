@@ -50,6 +50,16 @@ function normalizeSnapshot(
   return {
     type: value.type === 'tick' ? 'tick' : fallbackType,
     timestamp: typeof value.timestamp === 'number' ? value.timestamp : Date.now(),
+    dataSource:
+      value.dataSource === 'live' ||
+      value.dataSource === 'historical' ||
+      value.dataSource === 'replay' ||
+      value.dataSource === 'none'
+        ? value.dataSource
+        : undefined,
+    isEstimatedDelta:
+      typeof value.isEstimatedDelta === 'boolean' ? value.isEstimatedDelta : undefined,
+    sessionDate: typeof value.sessionDate === 'string' ? value.sessionDate : null,
     bars: Array.isArray(value.bars) ? value.bars as FootprintBar[] : [],
     dom: value.dom as DomSnapshot,
     latestPrints: Array.isArray(value.latestPrints) ? value.latestPrints as TapePrint[] : [],

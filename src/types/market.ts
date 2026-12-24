@@ -1,12 +1,12 @@
 export type ContractId = 'NIFTY_DEC_FUT' | 'NIFTY_JAN_FUT' | 'BANKNIFTY_DEC_FUT';
 
-export type Timeframe = '1m' | '3m' | '5m' | '15m';
+export type Timeframe = '1m' | '3m' | '5m' | '15m' | '30m' | '1h';
 
-export type PriceStep = 1 | 2 | 5;
+export type PriceStep = 1 | 2 | 5 | 10 | 25;
 
 export type ImbalanceRatio = 200 | 300 | 400;
 
-export type ChartTab = 'footprint' | 'orderflow' | 'liquidity';
+export type ChartTab = 'clusters' | 'footprint' | 'orderflow' | 'liquidity';
 
 export type TapeFilter = 0 | 250 | 500 | 1000;
 
@@ -170,9 +170,24 @@ export interface ChartDrawing {
   price2: number;
 }
 
+export type FeedMode =
+  | 'LIVE'
+  | 'HISTORY'
+  | 'REPLAY'
+  | 'REPLAY_PAUSED'
+  | 'AUTH_REQUIRED'
+  | 'STANDBY'
+  | 'OFFLINE'
+  | 'CONNECTING';
+
+export type DataSource = 'live' | 'historical' | 'replay' | 'none';
+
 export interface MarketSnapshotEvent {
   type: 'init' | 'tick';
   timestamp: number;
+  dataSource?: DataSource;
+  isEstimatedDelta?: boolean;
+  sessionDate?: string | null;
   bars: FootprintBar[];
   dom: DomSnapshot;
   latestPrints: TapePrint[];
@@ -199,4 +214,15 @@ export interface ChartViewportState {
   hoverPrice: number | null;
   hoverX: number | null;
   hoverY: number | null;
+}
+
+/** User chart preferences, persisted in localStorage */
+export interface ChartSettings {
+  showVwap: boolean;
+  showBarStats: boolean;
+  showLiquidityZones: boolean;
+  showImbalances: boolean;
+  showCrosshairTooltip: boolean;
+  bullColor: string;
+  bearColor: string;
 }

@@ -1,13 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Radio, X } from 'lucide-react';
+import { CheckCircle2, Radio, RefreshCw, X, XCircle } from 'lucide-react';
+import type { FeedMode } from '../types/market';
 
-type FeedMode =
-  | 'LIVE'
-  | 'REPLAY'
-  | 'REPLAY_PAUSED'
-  | 'STANDBY'
-  | 'OFFLINE'
-  | 'CONNECTING';
 type ReplaySpeed = 1 | 5 | 10 | 20;
 
 interface ReplaySession {
@@ -25,7 +19,22 @@ interface ActiveReplay {
 }
 
 interface FeedConfigResponse {
+  provider: string;
+  angelConfigured: boolean;
+  angelApiKeySet: boolean;
+  angelClientCodeSet: boolean;
+  angelPasswordSet: boolean;
+  angelTotpSecretSet: boolean;
+  missingAngelVars?: string[];
   oauthConfigured: boolean;
+  resolvedSymbol: string | null;
+  lotSize: number | null;
+  sessionDate: string | null;
+  isEstimatedDelta: boolean;
+  marketOpen: boolean;
+  mode: FeedMode;
+  connected: boolean;
+  lastError: string | null;
   replaySessions: ReplaySession[];
   activeReplay: ActiveReplay | null;
 }
@@ -34,29 +43,39 @@ interface FeedSettingsModalProps {
   open: boolean;
   onClose: () => void;
   backendOnline: boolean;
+  provider: string;
   feedMode: FeedMode;
+  resolvedSymbol: string | null;
+  lotSize: number | null;
+  sessionDate: string | null;
   lastError: string | null;
+  onReconnectAngel: () => Promise<void>;
   onConnectFyers: () => void;
   onDisconnectFyers: () => Promise<void>;
 }
 
 const API_BASE = 'http://127.0.0.1:8080';
 const controlClass =
-  'h-10 rounded border border-[#263247] bg-[#05070B] px-3 text-sm text-[#F8FAFC] focus:border-[#00E5FF] focus:outline-none';
+  'h-10 rounded border border-[#1F1F1F] bg-[#000000] px-3 text-sm text-[#F8FAFC] focus:border-[#2962FF] focus:outline-none';
 
 export const FeedSettingsModal: React.FC<FeedSettingsModalProps> = ({
   open,
   onClose,
   backendOnline,
+  provider,
   feedMode,
+  resolvedSymbol,
+  lotSize,
+  sessionDate,
   lastError,
+  onReconnectAngel,
   onConnectFyers,
   onDisconnectFyers,
 }) => {
-  const [oauthConfigured, setOauthConfigured] = useState(false);
+  const [config, setConfig] = useState<FeedConfigResponse | null>(null);
   const [sessions, setSessions] = useState<ReplaySession[]>([]);
   const [activeReplay, setActiveReplay] = useState<ActiveReplay | null>(null);
-  const [sessionDate, setSessionDate] = useState('');
+  const [sessionDateInput, setSessionDateInput] = useState('');
   const [speed, setSpeed] = useState<ReplaySpeed>(1);
   const [busy, setBusy] = useState(false);
   const [statusNote, setStatusNote] = useState<string | null>(null);
@@ -65,16 +84,16 @@ export const FeedSettingsModal: React.FC<FeedSettingsModalProps> = ({
     try {
       const response = await fetch(`${API_BASE}/api/config/feed`);
       if (!response.ok) throw new Error(`Backend returned HTTP ${response.status}`);
-      const config = (await response.json()) as FeedConfigResponse;
-      setOauthConfigured(config.oauthConfigured);
-      setSessions(config.replaySessions);
-      setActiveReplay(config.activeReplay);
-      setSessionDate((current) =>
-        config.replaySessions.some((session) => session.sessionDate === current)
+      const data = (await response.json()) as FeedConfigResponse;
+      setConfig(data);
+      setSessions(data.replaySessions ?? []);
+      setActiveReplay(data.activeReplay ?? null);
+      setSessionDateInput((current) =>
+        (data.replaySessions ?? []).some((session) => session.sessionDate === current)
           ? current
-          : (config.activeReplay?.sessionDate ?? config.replaySessions[0]?.sessionDate ?? ''),
+          : (data.activeReplay?.sessionDate ?? data.replaySessions?.[0]?.sessionDate ?? ''),
       );
-      if (config.activeReplay) setSpeed(config.activeReplay.speed);
+      if (data.activeReplay) setSpeed(data.activeReplay.speed);
     } catch (error) {
       setStatusNote(error instanceof Error ? error.message : 'Could not load feed settings.');
     }
@@ -116,10 +135,36 @@ export const FeedSettingsModal: React.FC<FeedSettingsModalProps> = ({
     }
   };
 
+  const handleReconnect = async () => {
+    setBusy(true);
+    setStatusNote(null);
+    try {
+      await onReconnectAngel();
+      setStatusNote('Triggered Angel One TOTP re-authentication.');
+      await refreshConfig();
+    } catch (error) {
+      setStatusNote(error instanceof Error ? error.message : 'Could not reconnect Angel One.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
   if (!open) return null;
 
+  const isAngel = (config?.provider ?? provider) !== 'fyers';
   const replayActive = activeReplay !== null;
   const replayPlaying = replayActive && !activeReplay.paused;
+  const effectiveError = lastError ?? config?.lastError ?? null;
+  const displaySymbol = config?.resolvedSymbol ?? resolvedSymbol ?? '--';
+  const displayLotSize = config?.lotSize ?? lotSize;
+  const displaySessionDate = config?.sessionDate ?? sessionDate;
+
+  const statusRows = [
+    { label: 'ANGEL_API_KEY', set: config?.angelApiKeySet ?? false },
+    { label: 'ANGEL_CLIENT_CODE', set: config?.angelClientCodeSet ?? false },
+    { label: 'ANGEL_PASSWORD', set: config?.angelPasswordSet ?? false },
+    { label: 'ANGEL_TOTP_SECRET', set: config?.angelTotpSecretSet ?? false },
+  ];
 
   return (
     <div
@@ -128,25 +173,26 @@ export const FeedSettingsModal: React.FC<FeedSettingsModalProps> = ({
       aria-modal="true"
       aria-labelledby="feed-settings-title"
     >
-      <div className="flex max-h-full w-full max-w-xl flex-col overflow-hidden rounded-lg border border-[#263247] bg-[#0A0E16]">
-        <div className="flex shrink-0 items-center justify-between border-b border-[#161F30] px-5 py-4">
+      <div className="flex max-h-full w-full max-w-xl flex-col overflow-hidden rounded-lg border border-[#1F1F1F] bg-[#0A0A0A]">
+        <div className="flex shrink-0 items-center justify-between border-b border-[#1F1F1F] px-5 py-4">
           <div className="flex items-center gap-2.5">
-            <Radio className="h-4 w-4 text-[#00E5FF]" />
+            <Radio className="h-4 w-4 text-[#2962FF]" />
             <h2 id="feed-settings-title" className="text-base font-semibold text-[#F8FAFC]">
-              Market Feed
+              Market Feed Configuration
             </h2>
           </div>
           <button
             type="button"
             onClick={onClose}
             aria-label="Close feed settings"
-            className="rounded p-1 text-[#94A3B8] hover:text-[#F8FAFC]"
+            className="rounded p-1 text-[#9598A1] hover:text-[#F8FAFC] cursor-pointer"
           >
             <X className="h-4 w-4" />
           </button>
         </div>
 
         <div className="space-y-5 overflow-y-auto p-5">
+          {/* Backend Status Banner */}
           <div
             className={`flex items-center justify-between rounded border px-3 py-2 text-sm ${
               backendOnline
@@ -155,68 +201,118 @@ export const FeedSettingsModal: React.FC<FeedSettingsModalProps> = ({
             }`}
             role="status"
           >
-            <span>{backendOnline ? 'Backend Online :8080' : 'Backend Not Running'}</span>
-            <span className="font-num text-xs">
+            <span>{backendOnline ? 'Rust Backend Online :8080' : 'Backend Not Running'}</span>
+            <span className="font-num text-xs font-semibold">
               {feedMode === 'REPLAY_PAUSED' ? 'REPLAY · PAUSED' : feedMode}
             </span>
           </div>
 
-          {lastError && (
+          {effectiveError && (
             <div
               className="rounded border border-rose-900/80 bg-rose-950/30 px-3 py-2 text-sm text-rose-200"
               role="alert"
             >
-              {lastError}
+              {effectiveError}
             </div>
           )}
 
-          <section aria-labelledby="fyers-connect-title" className="space-y-3">
-            <div>
-              <h3 id="fyers-connect-title" className="text-sm font-semibold text-[#F8FAFC]">
-                Connect to live market data
-              </h3>
-              <p className="mt-1 text-sm text-[#94A3B8]">
-                Authorize securely on FYERS. Pulse Trade never asks for or displays your API secret or access token.
-              </p>
+          {/* Primary Provider: Angel One SmartAPI */}
+          <section aria-labelledby="angel-connect-title" className="space-y-3">
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <h3 id="angel-connect-title" className="text-sm font-semibold text-[#F8FAFC]">
+                  Angel One SmartAPI (TOTP • 5L Depth)
+                </h3>
+                <p className="mt-1 text-xs text-[#9598A1]">
+                  Credentials remain strictly inside <code>backend/.env</code>. Only boolean presence flags are sent to the UI.
+                </p>
+              </div>
+              <span className="shrink-0 rounded border border-[#2962FF]/30 bg-[#2962FF]/10 px-2 py-0.5 text-[10.5px] font-num font-semibold text-[#2962FF]">
+                {config?.marketOpen ? 'NSE LIVE' : 'NSE CLOSED'}
+              </span>
             </div>
+
+            {/* Resolved Contract & Mode Grid */}
+            <div className="grid grid-cols-3 gap-2 rounded border border-[#1F1F1F] bg-[#000000] p-3 text-xs">
+              <div>
+                <div className="text-[#787B86]">Contract</div>
+                <div className="mt-0.5 font-num font-semibold text-[#F8FAFC] truncate">
+                  {displaySymbol.replace(/^NFO:/, '')}
+                </div>
+              </div>
+              <div>
+                <div className="text-[#787B86]">Lot Size</div>
+                <div className="mt-0.5 font-num font-semibold text-[#F8FAFC]">
+                  {displayLotSize ? displayLotSize : '--'}
+                </div>
+              </div>
+              <div>
+                <div className="text-[#787B86]">Session Date</div>
+                <div className="mt-0.5 font-num font-semibold text-[#F8FAFC]">
+                  {displaySessionDate ?? '--'}
+                </div>
+              </div>
+            </div>
+
+            {/* Masked Credential Checklist */}
+            <div className="grid grid-cols-2 gap-2">
+              {statusRows.map((row) => (
+                <div
+                  key={row.label}
+                  className="flex items-center justify-between rounded border border-[#1F1F1F] bg-[#000000] px-2.5 py-1.5 text-xs"
+                >
+                  <code className="text-[#D1D4DC]">{row.label}</code>
+                  <span
+                    className={`inline-flex items-center gap-1 font-medium ${
+                      row.set ? 'text-emerald-400' : 'text-rose-400'
+                    }`}
+                  >
+                    {row.set ? (
+                      <>
+                        <CheckCircle2 className="h-3.5 w-3.5" /> Configured
+                      </>
+                    ) : (
+                      <>
+                        <XCircle className="h-3.5 w-3.5" /> Missing
+                      </>
+                    )}
+                  </span>
+                </div>
+              ))}
+            </div>
+
             <div className="flex flex-wrap items-center gap-3">
               <button
                 type="button"
-                onClick={onConnectFyers}
-                disabled={!backendOnline || !oauthConfigured || busy}
-                className="h-10 rounded bg-[#00E5FF] px-4 text-sm font-semibold text-[#05070B] disabled:cursor-not-allowed disabled:opacity-50"
+                onClick={() => void handleReconnect()}
+                disabled={!backendOnline || busy || !(config?.angelConfigured ?? false)}
+                className="inline-flex h-9 items-center gap-1.5 rounded bg-[#2962FF] px-4 text-sm font-semibold text-[#000000] disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer"
               >
-                Connect with FYERS (1-Click)
+                <RefreshCw className={`h-3.5 w-3.5 ${busy ? 'animate-spin' : ''}`} />
+                Reconnect Angel One
               </button>
-              {feedMode === 'LIVE' && (
-                <button
-                  type="button"
-                  onClick={() => void onDisconnectFyers()}
-                  disabled={busy}
-                  className="h-10 rounded border border-[#52617A] px-4 text-sm text-[#CBD5E1] hover:text-white disabled:opacity-50"
-                >
-                  Disconnect
-                </button>
-              )}
-              <span className="text-xs text-[#94A3B8]">
+              <span className="text-xs text-[#9598A1]">
                 {feedMode === 'LIVE'
-                  ? 'Live FYERS session active'
-                  : oauthConfigured
-                    ? 'FYERS login is ready on this backend'
-                    : 'FYERS developer app is not configured on this backend'}
+                  ? 'Streaming live SnapQuote (5L depth) via WebSocket 2.0'
+                  : feedMode === 'HISTORY'
+                    ? 'Hydrated with real 1m historical candles (candle-estimated delta)'
+                    : feedMode === 'AUTH_REQUIRED'
+                      ? 'Configure missing credentials in backend/.env'
+                      : 'Ready to authenticate via automated TOTP'}
               </span>
             </div>
           </section>
 
-          <section className="space-y-3 border-t border-[#161F30] pt-4" aria-labelledby="replay-title">
+          {/* SQLite Market Replay */}
+          <section className="space-y-3 border-t border-[#1F1F1F] pt-4" aria-labelledby="replay-title">
             <div>
               <h3 id="replay-title" className="text-sm font-semibold text-[#F8FAFC]">
                 SQLite Market Replay
               </h3>
-              <p className="mt-1 text-sm text-[#94A3B8]">
+              <p className="mt-1 text-xs text-[#9598A1]">
                 {sessions.length
-                  ? 'Play a recorded NIFTY session at the selected speed.'
-                  : 'No recorded sessions are available in this backend database yet.'}
+                  ? 'Play a recorded NIFTY Futures session from backend/pulse.db at the selected speed.'
+                  : 'No recorded tick sessions exist in backend/pulse.db yet. Sessions record automatically during live market hours.'}
               </p>
             </div>
             <div className="grid grid-cols-[minmax(0,1fr)_100px] gap-2">
@@ -225,8 +321,8 @@ export const FeedSettingsModal: React.FC<FeedSettingsModalProps> = ({
               </label>
               <select
                 id="replay-session"
-                value={sessionDate}
-                onChange={(event) => setSessionDate(event.target.value)}
+                value={sessionDateInput}
+                onChange={(event) => setSessionDateInput(event.target.value)}
                 className={`${controlClass} min-w-0`}
                 disabled={!backendOnline || sessions.length === 0 || busy}
               >
@@ -261,15 +357,15 @@ export const FeedSettingsModal: React.FC<FeedSettingsModalProps> = ({
                     type="button"
                     onClick={() => void sendReplayCommand(replayPlaying ? 'pause' : 'resume')}
                     disabled={!backendOnline || busy}
-                    className="h-9 rounded border border-[#52617A] px-3 text-sm text-[#F8FAFC] disabled:opacity-50"
+                    className="h-9 rounded border border-[#5D606B] px-3 text-sm text-[#F8FAFC] disabled:opacity-50 cursor-pointer"
                   >
                     {replayPlaying ? 'Pause' : 'Play'}
                   </button>
                   <button
                     type="button"
-                    onClick={() => void sendReplayCommand('start', { sessionDate, speed })}
+                    onClick={() => void sendReplayCommand('start', { sessionDate: sessionDateInput, speed })}
                     disabled={!backendOnline || busy}
-                    className="h-9 rounded border border-[#52617A] px-3 text-sm text-[#F8FAFC] disabled:opacity-50"
+                    className="h-9 rounded border border-[#5D606B] px-3 text-sm text-[#F8FAFC] disabled:opacity-50 cursor-pointer"
                   >
                     Restart
                   </button>
@@ -277,20 +373,20 @@ export const FeedSettingsModal: React.FC<FeedSettingsModalProps> = ({
                     type="button"
                     onClick={() => void sendReplayCommand('stop')}
                     disabled={!backendOnline || busy}
-                    className="h-9 rounded border border-[#52617A] px-3 text-sm text-[#F8FAFC] disabled:opacity-50"
+                    className="h-9 rounded border border-[#5D606B] px-3 text-sm text-[#F8FAFC] disabled:opacity-50 cursor-pointer"
                   >
                     Stop
                   </button>
-                  <span className="self-center text-xs text-[#94A3B8]">
+                  <span className="self-center text-xs text-[#9598A1]">
                     {activeReplay.sessionDate} at {activeReplay.speed}x
                   </span>
                 </>
               ) : (
                 <button
                   type="button"
-                  onClick={() => void sendReplayCommand('start', { sessionDate, speed })}
-                  disabled={!backendOnline || !sessionDate || sessions.length === 0 || busy}
-                  className="h-9 rounded border border-[#52617A] px-3 text-sm text-[#F8FAFC] disabled:cursor-not-allowed disabled:opacity-50"
+                  onClick={() => void sendReplayCommand('start', { sessionDate: sessionDateInput, speed })}
+                  disabled={!backendOnline || !sessionDateInput || sessions.length === 0 || busy}
+                  className="h-9 rounded border border-[#5D606B] px-3 text-sm text-[#F8FAFC] disabled:cursor-not-allowed disabled:opacity-50 cursor-pointer"
                 >
                   Start Replay
                 </button>
@@ -298,36 +394,44 @@ export const FeedSettingsModal: React.FC<FeedSettingsModalProps> = ({
             </div>
           </section>
 
-          <details className="border-t border-[#161F30] pt-4">
-            <summary className="cursor-pointer text-sm font-medium text-[#CBD5E1]">
-              Advanced / Self-Hosted Config
-            </summary>
-            <div className="mt-3 space-y-2 text-sm text-[#94A3B8]">
-              <p>
-                Server owners configure the registered FYERS app in <code>backend/.env</code>, then restart the backend.
-                These values are never sent to this page.
-              </p>
-              <code className="block whitespace-pre-wrap text-xs text-[#CBD5E1]">
-                FYERS_APP_ID{'\n'}FYERS_SECRET_KEY{'\n'}FYERS_REDIRECT_URI
-              </code>
-              <p>
-                OAuth app configured: {oauthConfigured ? 'Yes' : 'No'}. Register the redirect URI shown in the local
-                backend environment.
-              </p>
-            </div>
-          </details>
+          {/* Optional FYERS Fallback */}
+          {!isAngel && (
+            <section className="space-y-2 border-t border-[#1F1F1F] pt-4">
+              <h3 className="text-sm font-semibold text-[#F8FAFC]">FYERS OAuth Fallback</h3>
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={onConnectFyers}
+                  disabled={!backendOnline || !(config?.oauthConfigured ?? false) || busy}
+                  className="h-9 rounded bg-[#2962FF] px-3 text-sm font-semibold text-[#000000] disabled:opacity-50 cursor-pointer"
+                >
+                  Connect FYERS
+                </button>
+                {feedMode === 'LIVE' && (
+                  <button
+                    type="button"
+                    onClick={() => void onDisconnectFyers()}
+                    disabled={busy}
+                    className="h-9 rounded border border-[#5D606B] px-3 text-sm text-[#D1D4DC] cursor-pointer"
+                  >
+                    Disconnect
+                  </button>
+                )}
+              </div>
+            </section>
+          )}
 
           {statusNote && (
-            <p className="text-sm text-[#CBD5E1]" role="status">
+            <p className="text-xs text-[#D1D4DC]" role="status">
               {statusNote}
             </p>
           )}
 
-          <div className="flex justify-end border-t border-[#161F30] pt-3">
+          <div className="flex justify-end border-t border-[#1F1F1F] pt-3">
             <button
               type="button"
               onClick={onClose}
-              className="px-3 py-2 text-sm text-[#94A3B8] hover:text-[#F8FAFC]"
+              className="px-3 py-1.5 text-sm text-[#9598A1] hover:text-[#F8FAFC] cursor-pointer"
             >
               Close
             </button>

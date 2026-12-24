@@ -7,6 +7,7 @@ use crate::engine::{
     footprint::{session_aligned_bar_start, MinuteBar},
     profile::VolumeProfile,
 };
+use crate::storage::historical::HistoricalCandle;
 use crate::types::{
     api::*,
     price::PriceTicks,
@@ -50,6 +51,9 @@ pub struct TapePrint {
 
 pub struct OrderFlowState {
     pub symbol: String,
+    pub data_source: String,
+    pub is_estimated_delta: bool,
+    pub session_date: Option<String>,
     pub prev_close: f64,
     pub day_open_oi: i64,
     pub current_oi: i64,
@@ -73,6 +77,9 @@ impl OrderFlowState {
     pub fn new(symbol: impl Into<String>) -> Self {
         Self {
             symbol: symbol.into(),
+            data_source: "none".into(),
+            is_estimated_delta: false,
+            session_date: None,
             prev_close: 0.0,
             day_open_oi: 0,
             current_oi: 0,
@@ -93,6 +100,127 @@ impl OrderFlowState {
         }
     }
 
+    pub fn load_historical_candles(
+        &mut self,
+        symbol: String,
+        session_date: String,
+        candles: Vec<HistoricalCandle>,
+        prev_close: f64,
+    ) {
+        *self = Self::new(symbol);
+        self.data_source = "historical".into();
+        self.is_estimated_delta = true;
+        self.session_date = Some(session_date);
+        self.prev_close = if prev_close > 0.0 {
+            prev_close
+        } else {
+            candles
+                .first()
+                .map(|c| PriceTicks(c.open_paise).to_f64())
+                .unwrap_or(0.0)
+        };
+
+        for candle in candles {
+            if candle.volume < 0 {
+                continue;
+            }
+            let open = PriceTicks(candle.open_paise);
+            let high = PriceTicks(candle.high_paise);
+            let low = PriceTicks(candle.low_paise);
+            let close = PriceTicks(candle.close_paise);
+            let vol = candle.volume.max(0);
+
+            // Estimate buy/sell volume split from the real OHLC candle body position.
+            // This is explicitly flagged via `is_estimated_delta = true` and `data_source = "historical"`.
+            let range = (high.0 - low.0).max(0);
+            let buy_fraction = if range > 0 {
+                ((close.0 - low.0) as f64 / range as f64).clamp(0.05, 0.95)
+            } else if close.0 >= open.0 {
+                0.55
+            } else {
+                0.45
+            };
+            let buy_vol = (vol as f64 * buy_fraction).round() as i64;
+            let sell_vol = vol.saturating_sub(buy_vol);
+
+            let mut bar = MinuteBar::new(candle.ts_ms, open);
+            bar.open = open;
+            bar.high = high;
+            bar.low = low;
+            bar.close = close;
+
+            // Distribute candle volume across 1pt buckets between low and high using real prices.
+            let low_bucket = low.bucket(100);
+            let high_bucket = high.bucket(100);
+            let mut bucket_prices = Vec::new();
+            let mut p = low_bucket.0;
+            while p <= high_bucket.0 && bucket_prices.len() < 40 {
+                bucket_prices.push(PriceTicks(p));
+                p += 100;
+            }
+            if bucket_prices.is_empty() {
+                bucket_prices.push(close.bucket(100));
+            }
+            let n = bucket_prices.len() as i64;
+            let close_bucket = close.bucket(100);
+
+            // Triangular weight centered around close so POC reflects real closing acceptance.
+            let mut weights = Vec::with_capacity(bucket_prices.len());
+            for bp in &bucket_prices {
+                let dist = ((bp.0 - close_bucket.0).abs() / 100).max(0);
+                weights.push((n - dist).max(1));
+            }
+            let weight_sum: i64 = weights.iter().sum::<i64>().max(1);
+
+            let mut buy_rem = buy_vol;
+            let mut sell_rem = sell_vol;
+            for (i, (bp, w)) in bucket_prices.iter().zip(weights.iter()).enumerate() {
+                let is_last = i + 1 == bucket_prices.len();
+                let b_buy = if is_last {
+                    buy_rem
+                } else {
+                    ((buy_vol as i128 * *w as i128) / weight_sum as i128) as i64
+                }
+                .min(buy_rem);
+                let b_sell = if is_last {
+                    sell_rem
+                } else {
+                    ((sell_vol as i128 * *w as i128) / weight_sum as i128) as i64
+                }
+                .min(sell_rem);
+                buy_rem -= b_buy;
+                sell_rem -= b_sell;
+
+                let entry = bar.levels.entry(*bp).or_default();
+                entry.ask_vol += b_buy;
+                entry.bid_vol += b_sell;
+
+                if b_buy > 0 {
+                    self.profile.add(*bp, b_buy, true);
+                }
+                if b_sell > 0 {
+                    self.profile.add(*bp, b_sell, false);
+                }
+            }
+
+            self.buy_volume = self.buy_volume.saturating_add(buy_vol);
+            self.sell_volume = self.sell_volume.saturating_add(sell_vol);
+            self.total_volume = self.total_volume.saturating_add(vol);
+            let bar_delta = buy_vol - sell_vol;
+            self.session_delta = self.session_delta.saturating_add(bar_delta);
+            self.cvd = self.cvd.saturating_add(bar_delta);
+            bar.cvd = self.cvd;
+
+            self.ltp = close;
+            self.dom.timestamp = candle.ts_ms;
+            self.dom.ltp = close;
+            self.dom.best_bid = PriceTicks(0);
+            self.dom.best_ask = PriceTicks(0);
+
+            self.bars.push(bar);
+        }
+    }
+
     pub fn process(&mut self, event: RawMarketEvent) {
         match event {
             RawMarketEvent::Trade {
@@ -104,6 +232,18 @@ impl OrderFlowState {
                 best_ask,
                 side,
             } => {
+                if self.data_source == "historical" {
+                    // Transition cleanly when real live ticks arrive
+                    let sym = self.symbol.clone();
+                    *self = Self::new(sym);
+                    self.data_source = "live".into();
+                    self.is_estimated_delta = true;
+                } else if self.data_source == "none" {
+                    self.data_source = "live".into();
+                }
+                if side.is_none() {
+                    self.is_estimated_delta = true;
+                }
                 let curr_vol = self.total_volume.saturating_add(qty);
                 let side = match side {
                     Some(AggressorSide::Buy) => Side::Buy,
@@ -114,6 +254,9 @@ impl OrderFlowState {
                             .0
                     }
                 };
+                if self.day_open_oi == 0 && oi > 0 {
+                    self.day_open_oi = oi;
+                }
                 let volume = if qty > 0 { qty } else { 0 };
                 self.apply_trade_recovery(ts_ms, ltp, volume, oi, best_bid, best_ask, side);
             }
@@ -124,14 +267,30 @@ impl OrderFlowState {
                 best_bid,
                 best_ask,
             } => {
-                self.ltp = ltp;
-                self.current_oi = oi;
+                if ltp.0 > 0 {
+                    self.ltp = ltp;
+                    self.dom.ltp = ltp;
+                }
+                if oi > 0 {
+                    if self.day_open_oi == 0 {
+                        self.day_open_oi = oi;
+                    }
+                    self.current_oi = oi;
+                }
                 self.dom.timestamp = ts_ms;
-                self.dom.ltp = ltp;
-                self.dom.best_bid = best_bid;
-                self.dom.best_ask = best_ask;
+                if best_bid.0 > 0 {
+                    self.dom.best_bid = best_bid;
+                }
+                if best_ask.0 > 0 {
+                    self.dom.best_ask = best_ask;
+                }
             }
-            RawMarketEvent::Oi { oi, .. } => self.current_oi = oi,
+            RawMarketEvent::Oi { oi, .. } => {
+                if self.day_open_oi == 0 && oi > 0 {
+                    self.day_open_oi = oi;
+                }
+                self.current_oi = oi;
+            }
             RawMarketEvent::DomSnapshot { ts_ms, bids, asks } => {
                 self.dom.timestamp = ts_ms;
                 self.dom.bids = bids.into_iter().map(|l| (l.price, l)).collect();
@@ -223,19 +382,29 @@ impl OrderFlowState {
             .value_area()
             .unwrap_or((self.ltp, self.ltp, self.ltp));
         let vwap = self.profile.vwap().unwrap_or(self.ltp);
-        let oi_change = self.current_oi - self.day_open_oi;
+        let oi_change = if self.day_open_oi > 0 {
+            self.current_oi - self.day_open_oi
+        } else {
+            0
+        };
         let oi_pct = if self.day_open_oi != 0 {
             oi_change as f64 * 100.0 / self.day_open_oi as f64
         } else {
             0.0
         };
-        let point_change = self.ltp.to_f64() - self.prev_close;
-        let pct_change = if self.prev_close != 0.0 {
+        let point_change = if self.prev_close > 0.0 && self.ltp.0 > 0 {
+            self.ltp.to_f64() - self.prev_close
+        } else {
+            0.0
+        };
+        let pct_change = if self.prev_close > 0.0 && self.ltp.0 > 0 {
             point_change * 100.0 / self.prev_close
         } else {
             0.0
         };
-        let buildup = if point_change > 0.0 && oi_change > 0 {
+        let buildup = if oi_change == 0 {
+            "Short Covering"
+        } else if point_change > 0.0 && oi_change > 0 {
             "Long Buildup"
         } else if point_change < 0.0 && oi_change > 0 {
             "Short Buildup"
@@ -249,8 +418,16 @@ impl OrderFlowState {
         } else {
             0.0
         };
-        let sell_pct = 100.0 - buy_pct;
-        let spread = (self.dom.best_ask.0 - self.dom.best_bid.0) as f64 / 100.0;
+        let sell_pct = if self.total_volume > 0 {
+            100.0 - buy_pct
+        } else {
+            0.0
+        };
+        let spread = if self.dom.best_ask.0 > 0 && self.dom.best_bid.0 > 0 {
+            (self.dom.best_ask.0 - self.dom.best_bid.0).max(0) as f64 / 100.0
+        } else {
+            0.0
+        };
 
         let mut profile_buckets = Vec::new();
         for (price, level) in &self.profile.levels {
@@ -313,6 +490,9 @@ impl OrderFlowState {
         MarketSnapshotDto {
             type_: "init".into(),
             timestamp: self.dom.timestamp,
+            data_source: self.data_source.clone(),
+            is_estimated_delta: self.is_estimated_delta,
+            session_date: self.session_date.clone(),
             bars,
             dom,
             latest_prints: tape.clone(),
@@ -335,6 +515,23 @@ impl OrderFlowState {
 
 pub enum EngineCommand {
     ResetSession,
+    SetInstrument {
+        symbol: String,
+    },
+    SetDataSource {
+        data_source: String,
+        is_estimated_delta: bool,
+        session_date: Option<String>,
+    },
+    SetPrevClose {
+        prev_close: f64,
+    },
+    LoadHistoricalCandles {
+        symbol: String,
+        session_date: String,
+        candles: Vec<HistoricalCandle>,
+        prev_close: f64,
+    },
     GetBootstrap {
         timeframe: String,
         step: i64,
@@ -359,7 +556,24 @@ pub fn spawn_engine(mut market_rx: mpsc::Receiver<RawMarketEvent>) -> EngineHand
                 Some(cmd) = rx.recv() => {
                     match cmd {
                         EngineCommand::ResetSession => {
-                            state = OrderFlowState::new("NIFTY FUT");
+                            let sym = state.symbol.clone();
+                            state = OrderFlowState::new(sym);
+                        }
+                        EngineCommand::SetInstrument { symbol } => {
+                            state.symbol = symbol;
+                        }
+                        EngineCommand::SetDataSource { data_source, is_estimated_delta, session_date } => {
+                            state.data_source = data_source;
+                            state.is_estimated_delta = is_estimated_delta;
+                            state.session_date = session_date;
+                        }
+                        EngineCommand::SetPrevClose { prev_close } => {
+                            if prev_close > 0.0 {
+                                state.prev_close = prev_close;
+                            }
+                        }
+                        EngineCommand::LoadHistoricalCandles { symbol, session_date, candles, prev_close } => {
+                            state.load_historical_candles(symbol, session_date, candles, prev_close);
                         }
                         EngineCommand::GetBootstrap { timeframe, step, imbalance_ratio, reply } => {
                             let _ = reply.send(state.bootstrap(&timeframe, step, imbalance_ratio));
@@ -398,7 +612,11 @@ fn dom_snapshot_dto(dom: &DomState) -> DomSnapshotDto {
             total: ask_total,
         });
     }
-    let spread = (dom.best_ask.0 - dom.best_bid.0).max(0) as f64 / 100.0;
+    let spread = if dom.best_ask.0 > 0 && dom.best_bid.0 > 0 {
+        (dom.best_ask.0 - dom.best_bid.0).max(0) as f64 / 100.0
+    } else {
+        0.0
+    };
     DomSnapshotDto {
         timestamp: dom.timestamp,
         ltp: dom.ltp.to_f64(),
@@ -439,6 +657,8 @@ fn aggregate_bars(
         "3m" => 3,
         "5m" => 5,
         "15m" => 15,
+        "30m" => 30,
+        "1h" => 60,
         _ => 1,
     };
     let mut groups: Vec<&[MinuteBar]> = Vec::new();
@@ -457,17 +677,19 @@ fn aggregate_bars(
         start = end;
     }
 
-    let step_paise = match step {
-        2 => 200,
-        5 => 500,
-        _ => 100,
-    };
+    // step is whole index points; clamp so a bad client value cannot explode bucket counts
+    let step_paise = step.clamp(1, 100) * 100;
     let mut out = Vec::new();
     let mut cvd = 0i64;
+    // session VWAP from traded volume at each price (before bucketing)
+    let (mut cum_pv, mut cum_vol) = (0f64, 0f64);
     for (id, group) in groups.into_iter().enumerate() {
         let mut levels: BTreeMap<PriceTicks, (i64, i64)> = BTreeMap::new();
         for bar in group {
             for (price, raw) in &bar.levels {
+                let vol = (raw.bid_vol + raw.ask_vol) as f64;
+                cum_pv += price.to_f64() * vol;
+                cum_vol += vol;
                 let bucket = price.bucket(step_paise);
                 let e = levels.entry(bucket).or_default();
                 e.0 += raw.bid_vol;
@@ -538,7 +760,7 @@ fn aggregate_bars(
             sell_volume: sell,
             delta,
             cvd,
-            vwap: PriceTicks(close).to_f64(),
+            vwap: if cum_vol > 0.0 { cum_pv / cum_vol } else { PriceTicks(close).to_f64() },
             poc_price: poc.to_f64(),
             max_level_vol: max_level,
             raw_levels,
@@ -547,4 +769,32 @@ fn aggregate_bars(
         });
     }
     out
+}
+
+#[cfg(test)]
+mod aggregate_tests {
+    use super::*;
+    use crate::engine::footprint::{MinuteBar, RawLevel};
+    use std::collections::BTreeMap;
+
+    #[test]
+    fn vwap_is_volume_weighted_and_step_buckets() {
+        let mut levels = BTreeMap::new();
+        levels.insert(PriceTicks(2_500_000), RawLevel { bid_vol: 30, ask_vol: 0 }); // 25000.00
+        levels.insert(PriceTicks(2_501_000), RawLevel { bid_vol: 0, ask_vol: 10 }); // 25010.00
+        let bar = MinuteBar {
+            open_time: 0,
+            open: PriceTicks(2_500_000),
+            high: PriceTicks(2_501_000),
+            low: PriceTicks(2_500_000),
+            close: PriceTicks(2_501_000),
+            cvd: 0,
+            levels,
+        };
+        let out = aggregate_bars(&[bar], "5m", 10, 3.0);
+        assert_eq!(out.len(), 1);
+        assert!((out[0].vwap - 25002.5).abs() < 1e-9, "vwap {}", out[0].vwap);
+        assert_eq!(out[0].levels.len(), 2); // 10pt rows keep 25000 and 25010 apart
+        assert_eq!(out[0].delta, -20);
+    }
 }
