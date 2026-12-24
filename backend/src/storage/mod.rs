@@ -1,4 +1,5 @@
 use rusqlite::Connection;
+pub mod historical;
 pub mod recovery;
 pub mod replay;
 pub mod writer;

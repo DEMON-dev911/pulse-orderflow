@@ -8,8 +8,7 @@ mod server;
 mod storage;
 mod types;
 
-use server::{router, AppState};
-use server::{FeedConfiguration, FeedStatus};
+use server::{router, AppState, FeedConfiguration, FeedStatus};
 use std::{
     collections::HashMap,
     fs,
@@ -39,7 +38,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let config = config::Config::from_env()?;
     let db = storage::open(&config.sqlite_path)?;
     let (market_tx, market_rx) = tokio::sync::mpsc::channel(65_536);
-    let (_persist_tx, persist_rx) = tokio::sync::mpsc::channel(65_536);
+    let (persist_tx, persist_rx) = tokio::sync::mpsc::channel(65_536);
     storage::writer::spawn_writer(persist_rx, config.sqlite_path.clone());
     let engine = engine::spawn_engine(market_rx);
     let feed_config = FeedConfiguration {
@@ -66,15 +65,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         feed_config_tx,
         feed_status_tx,
         market_tx,
+        persist_tx,
         replay: Arc::new(Mutex::new(None)),
         oauth_states: Arc::new(Mutex::new(HashMap::new())),
+        angel_session: Arc::new(tokio::sync::RwLock::new(None)),
+        reconnect_seq: Arc::new(std::sync::atomic::AtomicU64::new(0)),
     };
 
+    // For FYERS, preserve existing off-hours replay fallback behavior.
+    // For Angel One, the feed supervisor handles both live streaming and after-hours/weekend historical hydration.
     let now = chrono::Utc::now().timestamp_millis();
     let market_is_live = market_hours::state_at(now) == market_hours::MarketState::Live;
-    let should_connect_live =
-        feed_config.provider == "fyers" && feed_config.credentials_ready() && market_is_live;
-    if !should_connect_live {
+    if feed_config.provider == "fyers" && (!feed_config.credentials_ready() || !market_is_live) {
         if !server::rest::start_latest_replay(&state).await {
             let mut standby = state.feed_config.read().await.clone();
             standby.provider = "standby".into();
@@ -90,6 +92,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             .allow_origin([
                 "http://localhost:3000".parse()?,
                 "http://127.0.0.1:3000".parse()?,
+                "http://[::1]:3000".parse()?,
             ])
             .allow_methods([
                 axum::http::Method::GET,
@@ -100,7 +103,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
     let addr = format!("{}:{}", config.host, config.port);
     let listener = tokio::net::TcpListener::bind(&addr).await?;
-    tracing::info!("Pulse backend listening on {}", addr);
+    tracing::info!(
+        provider = %feed_config.provider,
+        addr = %addr,
+        "Pulse backend listening"
+    );
 
     axum::serve(listener, app)
         .with_graceful_shutdown(async {

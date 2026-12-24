@@ -4,13 +4,13 @@
   --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
 
-  --color-obsidian: #05070B;
-  --color-panel: #0A0E16;
-  --color-panel-elevated: #0E1420;
-  --color-line: #161F30;
-  --color-cyan-pulse: #00E5FF;
-  --color-emerald-buy: #10B981;
-  --color-crimson-sell: #F43F5E;
+  --color-obsidian: #000000;
+  --color-panel: #0A0A0A;
+  --color-panel-elevated: #0A0A0A;
+  --color-line: #1F1F1F;
+  --color-cyan-pulse: #2962FF;
+  --color-emerald-buy: #22AB94;
+  --color-crimson-sell: #F23645;
   --color-amber-poc: #F59E0B;
 }
 
@@ -23,8 +23,8 @@
     margin: 0;
     padding: 0;
     overflow: hidden;
-    background-color: #05070B;
-    color: #CBD5E1;
+    background-color: #000000;
+    color: #D1D4DC;
     font-family: var(--font-sans);
   }
 }
@@ -40,14 +40,14 @@
 }
 
 .terminal-scroll::-webkit-scrollbar-track {
-  background: #05070B;
+  background: #000000;
 }
 
 .terminal-scroll::-webkit-scrollbar-thumb {
-  background: #1E293B;
+  background: #1F1F1F;
   border-radius: 2px;
 }
 
 .terminal-scroll::-webkit-scrollbar-thumb:hover {
-  background: #334155;
+  background: #3A3A3A;
 }

@@ -3,10 +3,12 @@ import type { MarketSnapshotEvent } from '../types/market';
 import { formatCompactNumber, formatPrice } from '../utils/orderflowMath';
 
 interface KpiStripProps {
+  /** Stack cards in one column (side panel) instead of a 4-column strip */
+  stacked?: boolean;
   marketRef: React.MutableRefObject<MarketSnapshotEvent | null>;
 }
 
-export const KpiStrip: React.FC<KpiStripProps> = ({ marketRef }) => {
+export const KpiStrip: React.FC<KpiStripProps> = ({ marketRef, stacked = false }) => {
   // Card 1: Net Session Delta + HiDPI Sparkline Canvas
   const deltaValRef = useRef<HTMLSpanElement | null>(null);
   const deltaPctRef = useRef<HTMLSpanElement | null>(null);
@@ -63,13 +65,13 @@ export const KpiStrip: React.FC<KpiStripProps> = ({ marketRef }) => {
       const deltaPos = s.sessionDelta >= 0;
       if (deltaValRef.current) {
         deltaValRef.current.textContent = formatCompactNumber(s.sessionDelta, true);
-        deltaValRef.current.style.color = deltaPos ? '#10B981' : '#F43F5E';
+        deltaValRef.current.style.color = deltaPos ? '#22AB94' : '#F23645';
       }
       if (deltaPctRef.current) {
         deltaPctRef.current.textContent = `${deltaPos ? '+' : ''}${s.sessionDeltaPct.toFixed(1)}%`;
         deltaPctRef.current.style.color = deltaPos ? '#34D399' : '#FB7185';
       }
-      drawSparkline(sparkCanvasRef.current, s.deltaSparkline, deltaPos ? '#10B981' : '#F43F5E');
+      drawSparkline(sparkCanvasRef.current, s.deltaSparkline, deltaPos ? '#22AB94' : '#F23645');
 
       // 2. Total Volume & Buy/Sell Split
       if (volValRef.current) {
@@ -95,19 +97,19 @@ export const KpiStrip: React.FC<KpiStripProps> = ({ marketRef }) => {
       if (oiChgRef.current) {
         const sign = s.oiChange >= 0 ? '+' : '';
         oiChgRef.current.textContent = `${formatCompactNumber(s.oiChange, true)} (${sign}${s.oiChangePct.toFixed(2)}%)`;
-        oiChgRef.current.style.color = s.oiChange >= 0 ? '#00E5FF' : '#94A3B8';
+        oiChgRef.current.style.color = s.oiChange >= 0 ? '#2962FF' : '#9598A1';
       }
       if (oiTagRef.current) {
         oiTagRef.current.textContent = s.oiBuildup;
         const isBullishRegime =
           s.oiBuildup === 'Long Buildup' || s.oiBuildup === 'Short Covering';
-        oiTagRef.current.style.color = isBullishRegime ? '#10B981' : '#F43F5E';
+        oiTagRef.current.style.color = isBullishRegime ? '#22AB94' : '#F23645';
         oiTagRef.current.style.borderColor = isBullishRegime
-          ? 'rgba(16, 185, 129, 0.35)'
-          : 'rgba(244, 63, 94, 0.35)';
+          ? 'rgba(34, 171, 148, 0.35)'
+          : 'rgba(242, 54, 69, 0.35)';
         oiTagRef.current.style.backgroundColor = isBullishRegime
-          ? 'rgba(16, 185, 129, 0.10)'
-          : 'rgba(244, 63, 94, 0.10)';
+          ? 'rgba(34, 171, 148, 0.10)'
+          : 'rgba(242, 54, 69, 0.10)';
       }
 
       // 4. VWAP & Session POC
@@ -117,7 +119,7 @@ export const KpiStrip: React.FC<KpiStripProps> = ({ marketRef }) => {
       if (vwapDistRef.current) {
         const distUp = s.vwapDistance >= 0;
         vwapDistRef.current.textContent = `${distUp ? '+' : ''}${s.vwapDistance.toFixed(2)} pts vs LTP`;
-        vwapDistRef.current.style.color = distUp ? '#10B981' : '#F43F5E';
+        vwapDistRef.current.style.color = distUp ? '#22AB94' : '#F23645';
       }
       if (pocValRef.current) {
         pocValRef.current.textContent = `POC ${formatPrice(s.sessionPoc)}`;
@@ -132,19 +134,19 @@ export const KpiStrip: React.FC<KpiStripProps> = ({ marketRef }) => {
   return (
     <section
       aria-label="Session Order Flow KPIs"
-      className="grid grid-cols-4 gap-2 shrink-0 h-[62px]"
+      className={stacked ? 'grid grid-cols-1 gap-2 auto-rows-[62px]' : 'grid grid-cols-4 gap-2 shrink-0 h-[62px]'}
     >
       {/* Card 1: Net Session Delta */}
-      <div className="bg-[#0A0E16] border border-[#161F30] rounded-lg px-3 py-2 flex items-center justify-between gap-2 min-w-0">
+      <div className="bg-[#0A0A0A] border border-[#1F1F1F] rounded-lg px-3 py-2 flex items-center justify-between gap-2 min-w-0">
         <div className="min-w-0 flex flex-col justify-between h-full">
-          <div className="text-[11px] font-medium text-[#64748B] truncate leading-none">
+          <div className="text-[11px] font-medium text-[#787B86] truncate leading-none">
             Net Session Delta
           </div>
           <div className="flex items-baseline gap-2">
             <span
               ref={deltaValRef}
               data-testid="kpi-net-delta"
-              className="font-num text-[19px] font-bold text-[#10B981] leading-none tracking-tight"
+              className="font-num text-[19px] font-bold text-[#22AB94] leading-none tracking-tight"
             >
               --
             </span>
@@ -161,9 +163,9 @@ export const KpiStrip: React.FC<KpiStripProps> = ({ marketRef }) => {
       </div>
 
       {/* Card 2: Total Volume & Buy/Sell Split */}
-      <div className="bg-[#0A0E16] border border-[#161F30] rounded-lg px-3 py-2 flex flex-col justify-between min-w-0">
+      <div className="bg-[#0A0A0A] border border-[#1F1F1F] rounded-lg px-3 py-2 flex flex-col justify-between min-w-0">
         <div className="flex items-baseline justify-between gap-2">
-          <span className="text-[11px] font-medium text-[#64748B] truncate leading-none">
+          <span className="text-[11px] font-medium text-[#787B86] truncate leading-none">
             Total Volume
           </span>
           <span
@@ -175,15 +177,15 @@ export const KpiStrip: React.FC<KpiStripProps> = ({ marketRef }) => {
           </span>
         </div>
         <div>
-          <div className="h-[5px] w-full rounded-full bg-[#161F30] overflow-hidden flex">
-            <div ref={buyBarRef} className="h-full bg-[#10B981]" style={{ width: '0%' }} />
-            <div ref={sellBarRef} className="h-full bg-[#F43F5E]" style={{ width: '0%' }} />
+          <div className="h-[5px] w-full rounded-full bg-[#1F1F1F] overflow-hidden flex">
+            <div ref={buyBarRef} className="h-full bg-[#22AB94]" style={{ width: '0%' }} />
+            <div ref={sellBarRef} className="h-full bg-[#F23645]" style={{ width: '0%' }} />
           </div>
           <div className="flex items-center justify-between mt-1 font-num text-[10px] leading-none">
-            <span ref={buyPctRef} className="text-[#10B981] font-medium">
+            <span ref={buyPctRef} className="text-[#22AB94] font-medium">
               Buy --
             </span>
-            <span ref={sellPctRef} className="text-[#F43F5E] font-medium">
+            <span ref={sellPctRef} className="text-[#F23645] font-medium">
               Sell --
             </span>
           </div>
@@ -191,9 +193,9 @@ export const KpiStrip: React.FC<KpiStripProps> = ({ marketRef }) => {
       </div>
 
       {/* Card 3: Open Interest (OI) & OI Change */}
-      <div className="bg-[#0A0E16] border border-[#161F30] rounded-lg px-3 py-2 flex flex-col justify-between min-w-0">
+      <div className="bg-[#0A0A0A] border border-[#1F1F1F] rounded-lg px-3 py-2 flex flex-col justify-between min-w-0">
         <div className="flex items-center justify-between gap-2">
-          <span className="text-[11px] font-medium text-[#64748B] truncate leading-none">
+          <span className="text-[11px] font-medium text-[#787B86] truncate leading-none">
             Open Interest (OI)
           </span>
           <span
@@ -211,16 +213,16 @@ export const KpiStrip: React.FC<KpiStripProps> = ({ marketRef }) => {
           >
             --
           </span>
-          <span ref={oiChgRef} className="font-num text-[10.5px] text-[#00E5FF] truncate leading-none">
+          <span ref={oiChgRef} className="font-num text-[10.5px] text-[#2962FF] truncate leading-none">
             --
           </span>
         </div>
       </div>
 
       {/* Card 4: VWAP & Session POC */}
-      <div className="bg-[#0A0E16] border border-[#161F30] rounded-lg px-3 py-2 flex flex-col justify-between min-w-0">
+      <div className="bg-[#0A0A0A] border border-[#1F1F1F] rounded-lg px-3 py-2 flex flex-col justify-between min-w-0">
         <div className="flex items-center justify-between gap-2">
-          <span className="text-[11px] font-medium text-[#64748B] truncate leading-none">
+          <span className="text-[11px] font-medium text-[#787B86] truncate leading-none">
             VWAP &amp; Session POC
           </span>
           <span
@@ -237,7 +239,7 @@ export const KpiStrip: React.FC<KpiStripProps> = ({ marketRef }) => {
           >
             --
           </span>
-          <span ref={vwapDistRef} className="font-num text-[10.5px] text-[#10B981] truncate leading-none">
+          <span ref={vwapDistRef} className="font-num text-[10.5px] text-[#22AB94] truncate leading-none">
             -- pts vs LTP
           </span>
         </div>
@@ -289,7 +291,7 @@ function drawSparkline(canvas: HTMLCanvasElement | null, values: number[], color
   const grad = ctx.createLinearGradient(0, 0, 0, cssH);
   grad.addColorStop(
     0,
-    color === '#10B981' ? 'rgba(16, 185, 129, 0.20)' : 'rgba(244, 63, 94, 0.20)',
+    color === '#22AB94' ? 'rgba(34, 171, 148, 0.20)' : 'rgba(242, 54, 69, 0.20)',
   );
   grad.addColorStop(1, 'rgba(0, 0, 0, 0)');
   ctx.fillStyle = grad;

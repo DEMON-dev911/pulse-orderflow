@@ -172,6 +172,12 @@ pub struct MarketSnapshotDto {
     #[serde(rename = "type")]
     pub type_: String,
     pub timestamp: i64,
+    #[serde(rename = "dataSource")]
+    pub data_source: String,
+    #[serde(rename = "isEstimatedDelta")]
+    pub is_estimated_delta: bool,
+    #[serde(rename = "sessionDate")]
+    pub session_date: Option<String>,
     pub bars: Vec<FootprintBarDto>,
     pub dom: DomSnapshotDto,
     #[serde(rename = "latestPrints")]

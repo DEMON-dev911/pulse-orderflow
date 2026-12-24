@@ -43,3 +43,16 @@ CREATE TABLE IF NOT EXISTS dom_snapshots (
   asks_json TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_dom_session_ts ON dom_snapshots(session_date, ts_ms);
+
+CREATE TABLE IF NOT EXISTS historical_candles (
+  symbol TEXT NOT NULL,
+  session_date TEXT NOT NULL,
+  ts_ms INTEGER NOT NULL,
+  open_paise INTEGER NOT NULL,
+  high_paise INTEGER NOT NULL,
+  low_paise INTEGER NOT NULL,
+  close_paise INTEGER NOT NULL,
+  volume INTEGER NOT NULL,
+  PRIMARY KEY (symbol, ts_ms)
+);
+CREATE INDEX IF NOT EXISTS idx_hist_candles_sym_date ON historical_candles(symbol, session_date, ts_ms);

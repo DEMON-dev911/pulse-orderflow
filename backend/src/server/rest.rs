@@ -313,39 +313,87 @@ pub struct BootstrapQuery {
     imbalance: Option<f64>,
 }
 
+pub async fn angel_reconnect(
+    State(state): State<AppState>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
+    cancel_replay(&state).map_err(|(status, message)| config_error(status, &message))?;
+    let mut config = state.feed_config.read().await.clone();
+    config.provider = "angel_one".into();
+    if !config.credentials_ready() {
+        let msg = format!(
+            "Missing required Angel One credentials in backend/.env: {}.",
+            config.missing_angel_vars().join(", ")
+        );
+        update_feed_status(&state, FeedStatus::for_configuration(&config)).await;
+        return Err(config_error(StatusCode::SERVICE_UNAVAILABLE, &msg));
+    }
+
+    // Drop cached in-memory session so supervisor performs a fresh TOTP loginByPassword.
+    *state.angel_session.write().await = None;
+    state
+        .reconnect_seq
+        .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    *state.feed_config.write().await = config.clone();
+    update_feed_status(&state, FeedStatus::for_configuration(&config)).await;
+    state.feed_config_tx.send(config).map_err(|_| {
+        config_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Feed supervisor is not running.",
+        )
+    })?;
+    Ok(Json(serde_json::json!({
+        "ok": true,
+        "provider": "angel_one",
+        "message": "Re-authenticating Angel One SmartAPI session via TOTP."
+    })))
+}
+
 pub async fn health(State(state): State<AppState>) -> Json<serde_json::Value> {
     let status = state.feed_status.read().await.clone();
     let config = state.feed_config.read().await.clone();
-    let (recorded_ticks, database_error) = match state.db.lock() {
-        Ok(db) => match db.query_row(
-            "SELECT COUNT(*) FROM raw_ticks WHERE session_date = ?1",
-            [chrono::Utc::now()
-                .with_timezone(&chrono_tz::Asia::Kolkata)
-                .format("%Y-%m-%d")
-                .to_string()],
-            |row| row.get::<_, i64>(0),
-        ) {
-            Ok(count) => (count, None),
-            Err(error) => (0, Some(error.to_string())),
-        },
-        Err(_) => (0, Some("SQLite database lock is poisoned.".into())),
+    let today_str = chrono::Utc::now()
+        .with_timezone(&chrono_tz::Asia::Kolkata)
+        .format("%Y-%m-%d")
+        .to_string();
+    let (recorded_ticks, cached_candles, database_error) = match state.db.lock() {
+        Ok(db) => {
+            let ticks = db.query_row(
+                "SELECT COUNT(*) FROM raw_ticks WHERE session_date = ?1",
+                [&today_str],
+                |row| row.get::<_, i64>(0),
+            );
+            let hist = crate::storage::historical::count_candles_for_date(&db, &today_str);
+            match ticks {
+                Ok(count) => (count, hist, None),
+                Err(error) => (0, hist, Some(error.to_string())),
+            }
+        }
+        Err(_) => (0, 0, Some("SQLite database lock is poisoned.".into())),
     };
     let now = chrono::Utc::now().timestamp_millis();
+    let market_state = market_hours::state_at(now);
+    let market_open = market_state == market_hours::MarketState::Live;
 
     Json(serde_json::json!({
         "status": "ok",
         "mode": status.mode,
-        "provider": status.provider,
+        "provider": status.provider.clone().unwrap_or_else(|| config.provider.clone()),
         "symbol": status.resolved_symbol,
         "resolvedSymbol": status.resolved_symbol,
+        "lotSize": status.lot_size,
+        "sessionDate": status.session_date,
+        "isEstimatedDelta": status.is_estimated_delta,
         "connected": status.connected,
         "latencyMs": status.latency_ms,
         "tps": status.tps,
         "lastError": status.last_error,
+        "marketOpen": market_open,
+        "marketState": format!("{:?}", market_state),
+        "angelConfigured": config.missing_angel_vars().is_empty(),
         "oauthConfigured": present(&config.fyers_app_id) && present(&config.fyers_secret_key),
         "databaseError": database_error,
-        "marketState": format!("{:?}", market_hours::state_at(now)),
-        "recordedTicksToday": recorded_ticks
+        "recordedTicksToday": recorded_ticks,
+        "cachedCandlesToday": cached_candles
     }))
 }
 
@@ -360,12 +408,24 @@ pub async fn get_feed_config(
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
         .map(|db| replay::sessions(&db))
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let market_open =
+        market_hours::state_at(chrono::Utc::now().timestamp_millis()) == market_hours::MarketState::Live;
 
     Ok(Json(serde_json::json!({
         "provider": config.provider,
+        "angelConfigured": config.missing_angel_vars().is_empty(),
+        "angelApiKeySet": present(&config.angel_api_key),
+        "angelClientCodeSet": present(&config.angel_client_code),
+        "angelPasswordSet": present(&config.angel_password),
+        "angelTotpSecretSet": present(&config.angel_totp_secret),
+        "missingAngelVars": config.missing_angel_vars(),
         "hasFyersToken": present(&config.fyers_app_id) && present(&config.fyers_access_token),
         "oauthConfigured": present(&config.fyers_app_id) && present(&config.fyers_secret_key),
         "resolvedSymbol": status.resolved_symbol,
+        "lotSize": status.lot_size,
+        "sessionDate": status.session_date,
+        "isEstimatedDelta": status.is_estimated_delta,
+        "marketOpen": market_open,
         "lastError": status.last_error,
         "mode": status.mode,
         "connected": status.connected,
@@ -393,15 +453,16 @@ pub async fn save_feed_config(
     State(state): State<AppState>,
     Json(body): Json<FeedConfigRequest>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
-    if body.provider != "fyers" {
+    let normalized = crate::config::normalize_provider(&body.provider);
+    if !matches!(normalized.as_str(), "angel_one" | "fyers") {
         return Err(config_error(
             StatusCode::BAD_REQUEST,
-            "Only FYERS OAuth is supported by this configuration endpoint.",
+            "Supported feed providers are 'angel_one' and 'fyers'.",
         ));
     }
 
     let mut config = state.feed_config.read().await.clone();
-    config.provider = body.provider;
+    config.provider = normalized.clone();
 
     write_env_values(&[("FEED_PROVIDER", config.provider.as_str())]).map_err(|error| {
         config_error(
@@ -411,6 +472,10 @@ pub async fn save_feed_config(
     })?;
 
     cancel_replay(&state).map_err(|(status, message)| config_error(status, &message))?;
+
+    if normalized == "angel_one" {
+        *state.angel_session.write().await = None;
+    }
 
     *state.feed_config.write().await = config.clone();
     state.feed_config_tx.send(config.clone()).map_err(|_| {
@@ -424,8 +489,13 @@ pub async fn save_feed_config(
     Ok(Json(serde_json::json!({
         "ok": true,
         "provider": config.provider,
+        "angelConfigured": config.missing_angel_vars().is_empty(),
         "hasFyersToken": present(&config.fyers_app_id) && present(&config.fyers_access_token),
-        "message": "Feed provider selected. Use Connect FYERS to authorize a live session."
+        "message": if normalized == "angel_one" {
+            "Switched to Angel One SmartAPI. Reconnecting session."
+        } else {
+            "Switched to FYERS. Use Connect FYERS to authorize a live session."
+        }
     })))
 }
 
@@ -649,6 +719,11 @@ async fn start_replay_session(
         latency_ms: 0,
         tps: 0,
         resolved_symbol: Some(session_symbol),
+        lot_size: None,
+        session_date: Some(replay_session_date.clone()),
+        is_estimated_delta: false,
+        market_open: market_hours::state_at(chrono::Utc::now().timestamp_millis())
+            == market_hours::MarketState::Live,
         last_error: None,
     };
     update_feed_status(&state, status).await;
@@ -754,6 +829,11 @@ pub async fn replay_pause(
             latency_ms: 0,
             tps: 0,
             resolved_symbol: state.feed_status.read().await.resolved_symbol.clone(),
+            lot_size: None,
+            session_date: Some(session_date.clone()),
+            is_estimated_delta: false,
+            market_open: market_hours::state_at(chrono::Utc::now().timestamp_millis())
+                == market_hours::MarketState::Live,
             last_error: None,
         },
     )
@@ -793,6 +873,11 @@ pub async fn replay_resume(
             latency_ms: 0,
             tps: 0,
             resolved_symbol,
+            lot_size: None,
+            session_date: Some(session_date.clone()),
+            is_estimated_delta: false,
+            market_open: market_hours::state_at(chrono::Utc::now().timestamp_millis())
+                == market_hours::MarketState::Live,
             last_error: None,
         },
     )

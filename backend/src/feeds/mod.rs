@@ -10,6 +10,7 @@ use tokio_util::sync::CancellationToken;
 pub struct InstrumentInfo {
     pub symbol: String,
     pub token: String,
+    pub lot_size: i64,
 }
 
 #[derive(Clone, Debug)]

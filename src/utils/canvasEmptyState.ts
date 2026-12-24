@@ -6,10 +6,10 @@ export function drawCanvasEmptyState(
   message: string,
 ) {
   context.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0);
-  context.fillStyle = '#070A10';
+  context.fillStyle = '#000000';
   context.fillRect(0, 0, width, height);
 
-  context.strokeStyle = 'rgba(22, 31, 48, 0.72)';
+  context.strokeStyle = 'rgba(38, 38, 38, 0.72)';
   context.lineWidth = 1;
   for (let index = 1; index <= 4; index += 1) {
     const y = Math.round((height * index) / 5) + 0.5;
@@ -27,7 +27,7 @@ export function drawCanvasEmptyState(
   }
 
   context.font = '12px Inter, sans-serif';
-  context.fillStyle = '#94A3B8';
+  context.fillStyle = '#9598A1';
   context.textAlign = 'center';
   context.textBaseline = 'middle';
   const maxWidth = Math.max(100, width - 32);

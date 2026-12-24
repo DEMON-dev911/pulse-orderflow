@@ -4,9 +4,10 @@
   "version": "0.0.0",
   "type": "module",
   "scripts": {
-    "run": "concurrently --kill-others -n UI,RUST -c cyan,green \"vite --port=3000 --host=0.0.0.0 --bypass-lock\" \"cd backend && cargo run\"",
-    "dev": "concurrently --kill-others -n UI,RUST -c cyan,green \"vite --port=3000 --host=0.0.0.0 --bypass-lock\" \"cd backend && cargo run\"",
+    "dev:frontend": "vite --port 3000",
     "dev:backend": "cd backend && cargo run",
+    "run": "concurrently --kill-others -n UI,RUST -c cyan,green \"npm run dev:frontend\" \"npm run dev:backend\"",
+    "dev": "npm run run",
     "dev:all": "npm run run",
     "build": "vite build",
     "preview": "vite preview",

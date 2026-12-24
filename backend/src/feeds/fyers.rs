@@ -72,6 +72,7 @@ impl MarketFeedProvider for FyersProvider {
                     InstrumentInfo {
                         symbol: normalized,
                         token: (*symbol).to_owned(),
+                        lot_size: 0,
                     },
                 ))
             })
