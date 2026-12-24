@@ -14,3 +14,6 @@ backend/.env
 *.db-wal
 backend/pulse.db*
 backend/data/scrip_master_*.json
+
+# Rust build output
+backend/target/
