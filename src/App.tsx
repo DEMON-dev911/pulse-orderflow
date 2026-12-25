@@ -23,6 +23,7 @@ import { Toolbar } from './components/Toolbar';
 import { VolumeProfileCanvas } from './components/VolumeProfileCanvas';
 import { formatIstTime } from './utils/orderflowMath';
 import {
+  API_BASE,
   subscribeMarketStream,
   type MarketStreamHandle,
 } from './services/liveFeed';
@@ -55,9 +56,9 @@ interface HealthResponse {
   oauthConfigured?: boolean;
 }
 
-const HEALTH_URL = 'http://127.0.0.1:8080/api/health';
-const FYERS_LOGIN_URL = 'http://127.0.0.1:8080/api/auth/fyers/login';
-const ANGEL_RECONNECT_URL = 'http://127.0.0.1:8080/api/auth/angel/reconnect';
+const HEALTH_URL = `${API_BASE}/api/health`;
+const FYERS_LOGIN_URL = `${API_BASE}/api/auth/fyers/login`;
+const ANGEL_RECONNECT_URL = `${API_BASE}/api/auth/angel/reconnect`;
 
 const DEFAULT_SETTINGS: ChartSettings = {
   showVwap: true,
@@ -218,7 +219,7 @@ export default function App() {
         setBackendOnline(false);
         setOauthConfigured(false);
         setFeedMode('OFFLINE');
-        setFeedError('Backend unavailable on :8080. Start with npm run run.');
+        setFeedError('Backend unreachable. Start it on the host computer with npm run dev.');
         setFeedLatencyMs(0);
         setLastError(null);
         marketRef.current = null;
@@ -341,7 +342,7 @@ export default function App() {
 
   const handleDisconnectFyers = async () => {
     try {
-      const response = await fetch('http://127.0.0.1:8080/api/auth/logout', {
+      const response = await fetch(`${API_BASE}/api/auth/logout`, {
         method: 'POST',
       });
       if (!response.ok) {
