@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { CheckCircle2, Radio, RefreshCw, X, XCircle } from 'lucide-react';
+import { API_BASE } from '../services/liveFeed';
 import type { FeedMode } from '../types/market';
 
 type ReplaySpeed = 1 | 5 | 10 | 20;
@@ -54,7 +55,6 @@ interface FeedSettingsModalProps {
   onDisconnectFyers: () => Promise<void>;
 }
 
-const API_BASE = 'http://127.0.0.1:8080';
 const controlClass =
   'h-10 rounded border border-[#1F1F1F] bg-[#000000] px-3 text-sm text-[#F8FAFC] focus:border-[#2962FF] focus:outline-none';
 
@@ -201,7 +201,7 @@ export const FeedSettingsModal: React.FC<FeedSettingsModalProps> = ({
             }`}
             role="status"
           >
-            <span>{backendOnline ? 'Rust Backend Online :8080' : 'Backend Not Running'}</span>
+            <span>{backendOnline ? 'Rust Backend Online' : 'Backend Not Running'}</span>
             <span className="font-num text-xs font-semibold">
               {feedMode === 'REPLAY_PAUSED' ? 'REPLAY · PAUSED' : feedMode}
             </span>

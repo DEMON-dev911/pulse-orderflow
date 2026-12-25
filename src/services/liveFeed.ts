@@ -13,6 +13,12 @@ import type {
   SessionVolumeProfile,
 } from '../types/market';
 
+// Same-origin by default: the dev server proxies /api and /ws to the Rust backend,
+// so any device that can open the page can reach the backend (and its .env credentials stay on the server).
+// Set VITE_API_BASE (e.g. https://api.example.com) when the backend lives on another host.
+export const API_BASE: string = import.meta.env.VITE_API_BASE ?? '';
+export const WS_URL = `${(API_BASE || window.location.origin).replace(/^http/, 'ws')}/ws/stream`;
+
 export interface StreamOptions {
   timeframe: Timeframe;
   priceStep: PriceStep;
@@ -75,8 +81,8 @@ export function subscribeMarketStream(
   callback: (event: Snapshot) => void,
   options: StreamOptions,
 ): MarketStreamHandle {
-  const baseUrl = options.baseUrl ?? 'http://127.0.0.1:8080';
-  const wsUrl = options.wsUrl ?? 'ws://127.0.0.1:8080/ws/stream';
+  const baseUrl = options.baseUrl ?? API_BASE;
+  const wsUrl = options.wsUrl ?? WS_URL;
   let destroyed = false;
   let socket: WebSocket | null = null;
   let reconnectAttempt = 0;

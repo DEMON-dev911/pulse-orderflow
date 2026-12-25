@@ -4,8 +4,8 @@
   "version": "0.0.0",
   "type": "module",
   "scripts": {
-    "dev:frontend": "vite --port 3000",
-    "dev:backend": "cd backend && cargo run",
+    "dev:frontend": "BACKEND_URL=http://127.0.0.1:8090 vite --port 3005 --strictPort",
+    "dev:backend": "cd backend && PORT=8090 cargo run",
     "run": "concurrently --kill-others -n UI,RUST -c cyan,green \"npm run dev:frontend\" \"npm run dev:backend\"",
     "dev": "npm run run",
     "dev:all": "npm run run",
